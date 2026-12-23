@@ -6,6 +6,8 @@ on:
     branches:
       - develop
 
+permissions: {}
+
 jobs:
   label-issues:
     name: "Add 'fixed in develop' label to referenced issues"
@@ -18,7 +20,7 @@ jobs:
     steps:
       - name: Extract issue numbers from PR
         id: extract_issues
-        uses: actions/github-script@v8
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const prBody = context.payload.pull_request.body || '';
@@ -54,10 +56,12 @@ jobs:
             return issueNumbers;
 
       - name: Add label to issues
-        uses: actions/github-script@v8
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          ISSUE_NUMBERS: ${{ steps.extract_issues.outputs.result }}
         with:
           script: |
-            const issueNumbers = ${{ steps.extract_issues.outputs.result }};
+            const issueNumbers = JSON.parse(process.env.ISSUE_NUMBERS || '[]');
 
             if (!issueNumbers || issueNumbers.length === 0) {
               console.log('No issues found to label');

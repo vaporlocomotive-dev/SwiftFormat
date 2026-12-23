@@ -9,11 +9,15 @@ on:
         description: 'Release tag (e.g. v1.2.3)'
         required: true
 
+permissions: {}
+
 jobs:
   build:
     name: Build SwiftFormat for Windows
     # Use VS2022 with the pinned Swift snapshot; newer runner images can fail to load Swift.
     runs-on: windows-2022
+    permissions:
+      contents: read
 
     strategy:
       fail-fast: false
@@ -27,7 +31,7 @@ jobs:
             library-arch: arm64
 
     steps:
-      - uses: compnerd/gha-setup-swift@main
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257 # main (2026-10-29)
         with:
           swift-version: development
           # Note: This snapshot includes the WindowsExperimental.sdk needed for static linking support,
@@ -36,7 +40,9 @@ jobs:
           update-sdk-modules: true
 
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - shell: pwsh
         run: |
@@ -60,30 +66,34 @@ jobs:
           swift build -c release --triple ${{ matrix.target-triple }} -debug-info-format none -Xswiftc -static-stdlib `
             -Xswiftc -sdk -Xswiftc ${ExperimentalSDK} @LinkerFlags
 
-      - uses: microsoft/setup-msbuild@v3.0.0
+      - uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3.0.0
 
       - shell: pwsh
+        env:
+          PRODUCT_VERSION: ${{ github.event.release.tag_name || inputs.tag }}
+          SWIFT_FORMAT_BUILD_DIR: ${{ github.workspace }}\.build\${{ matrix.target-triple }}\release
+          OUTPUT_PATH: ${{ github.workspace }}\artifacts
         run: |
           & msbuild -nologo -restore Platforms\Windows\SwiftFormat.wixproj `
             -p:Configuration=Release `
             -p:ProductArchitecture=${{ matrix.product-arch }} `
-            -p:ProductVersion=${{ github.event.release.tag_name || inputs.tag }} `
-            -p:SwiftFormatBuildDir=${{ github.workspace }}\.build\${{ matrix.target-triple }}\release `
-            -p:OutputPath=${{ github.workspace }}\artifacts `
+            -p:ProductVersion="$env:PRODUCT_VERSION" `
+            -p:SwiftFormatBuildDir="$env:SWIFT_FORMAT_BUILD_DIR" `
+            -p:OutputPath="$env:OUTPUT_PATH" `
             -p:RunWixToolsOutOfProc=true
 
       - name: 'Rename MSI file'
         run: mv artifacts\SwiftFormat.msi artifacts\SwiftFormat.${{ matrix.product-arch }}.msi
 
       - name: 'Upload EXE'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: swiftformat.${{ matrix.product-arch }}.exe
           path: .build/${{ matrix.target-triple }}/release/swiftformat.exe
           retention-days: 5
 
       - name: 'Upload MSI'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: SwiftFormat.${{ matrix.product-arch }}.msi
           path: artifacts\SwiftFormat.${{ matrix.product-arch }}.msi
@@ -94,10 +104,14 @@ jobs:
     runs-on: ubuntu-latest
     needs: [build]
     if: always()
+    permissions:
+      contents: write
     steps:
       - name: Checkout the repository
-        uses: actions/checkout@v5
-      - uses: actions/download-artifact@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: downloaded-artifacts
           pattern: SwiftFormat.*.msi
@@ -110,7 +124,7 @@ jobs:
       - name: Display structure of uploadable files
         run: ls -R .
       - name: Upload release assets
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
