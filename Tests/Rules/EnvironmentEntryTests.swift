@@ -293,7 +293,7 @@ final class EnvironmentEntryTests: XCTestCase {
         testFormatting(
             for: input, output,
             rule: .environmentEntry,
-            options: FormatOptions(swiftVersion: "6.0"),
+            options: FormatOptions(initTypes: .always, swiftVersion: "6.0"),
             exclude: [.redundantType]
         )
     }
@@ -430,7 +430,7 @@ final class EnvironmentEntryTests: XCTestCase {
         testFormatting(
             for: input, output,
             rule: .environmentEntry,
-            options: FormatOptions(swiftVersion: "6.0"),
+            options: FormatOptions(initTypes: .always, swiftVersion: "6.0"),
             exclude: [.redundantType]
         )
     }
@@ -465,7 +465,7 @@ final class EnvironmentEntryTests: XCTestCase {
         /// the real `dismiss` action when no explicit `customDismiss` was set.
         private struct CustomDismissActionKey: EnvironmentKey {
             static var defaultValue: CustomDismissAction {
-                CustomDismissAction(fallback: true, body: {})
+                .init(fallback: true, body: {})
             }
         }
 
@@ -477,7 +477,7 @@ final class EnvironmentEntryTests: XCTestCase {
 
                     if dismiss.fallback {
                         let trueDismiss = self.dismiss
-                        return CustomDismissAction(fallback: false, body: {
+                        return .init(fallback: false, body: {
                             trueDismiss()
                         })
                     } else {

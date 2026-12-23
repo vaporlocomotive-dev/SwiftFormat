@@ -15,10 +15,12 @@ enum XMLNode {
         switch self {
         case let .node(_, _, children):
             return !children.contains {
-                guard case .text = $0 else {
+                switch $0 {
+                case .text:
+                    return !$0.isEmpty
+                default:
                     return true
                 }
-                return !$0.isEmpty
             }
         case let .text(text):
             return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -28,38 +30,48 @@ enum XMLNode {
     }
 
     var isText: Bool {
-        guard case .text = self else {
+        switch self {
+        case .text:
+            return !isLinebreak
+        default:
             return false
         }
-        return !isLinebreak
     }
 
     var isHTML: Bool {
-        guard case let .node(name, _, _) = self else {
+        switch self {
+        case let .node(name, _, _):
+            return name.lowercased() == name
+        default:
             return false
         }
-        return name.lowercased() == name
     }
 
     var isLinebreak: Bool {
-        guard case .text("\n") = self else {
+        switch self {
+        case .text("\n"):
+            return true
+        default:
             return false
         }
-        return true
     }
 
     var isComment: Bool {
-        guard case .comment = self else {
+        switch self {
+        case .comment:
+            return true
+        default:
             return false
         }
-        return true
     }
 
     var name: String? {
-        guard case let .node(name, _, _) = self else {
+        switch self {
+        case let .node(name, _, _):
+            return name
+        default:
             return nil
         }
-        return name
     }
 
     var children: [XMLNode] {
@@ -256,7 +268,7 @@ private extension String {
         while let char = chars.first, NSCharacterSet.whitespacesAndNewlines.contains(char) {
             chars.removeFirst()
         }
-        return String(chars)
+        return .init(chars)
     }
 
     func rtrim() -> String {
@@ -264,6 +276,6 @@ private extension String {
         while let char = chars.last, NSCharacterSet.whitespacesAndNewlines.contains(char) {
             chars.removeLast()
         }
-        return String(chars)
+        return .init(chars)
     }
 }

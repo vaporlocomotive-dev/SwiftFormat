@@ -101,17 +101,28 @@ public extension FormatRule {
 
                     // If the doc comment marker was the whole body (e.g. `/**` followed by
                     // a linebreak), remove the body rather than leaving it empty, so other
-                    // rules don't treat the comment as having inline content.
-                    let updatedCommentBody = String(commentBody.string.dropFirst())
-                    if updatedCommentBody.isEmpty {
-                        formatter.removeToken(at: index + 1)
-                    } else {
-                        formatter.replaceToken(at: index + 1, with: .commentBody(updatedCommentBody))
-                    }
+                    // rules don't treat the comment as having inline content. Space after the
+                    // marker gets its own token, the same as when a regular comment is parsed.
+                    let updatedCommentBody = commentBody.string.unicodeScalars.dropFirst()
+                    let space = updatedCommentBody.prefix(while: \.isSpace)
+                    let text = updatedCommentBody.dropFirst(space.count)
+                    formatter.replaceToken(at: index + 1, with: [
+                        space.isEmpty ? nil : .space(String(space)),
+                        text.isEmpty ? nil : .commentBody(String(text)),
+                    ].compactMap { $0 })
                 }
 
             } else if useDocComment, !preserveRegularComments {
-                formatter.insert(.commentBody(startOfDocCommentBody), at: index + 1)
+                // Space after the comment marker becomes part of the doc comment body,
+                // the same as when a doc comment is parsed.
+                if case let .space(space)? = formatter.token(at: index + 1),
+                   case let .commentBody(body)? = formatter.token(at: index + 2)
+                {
+                    formatter.replaceTokens(in: index + 1 ... index + 2,
+                                            with: .commentBody(startOfDocCommentBody + space + body))
+                } else {
+                    formatter.insert(.commentBody(startOfDocCommentBody), at: index + 1)
+                }
             }
         }
     } examples: {
@@ -185,10 +196,7 @@ extension Formatter {
             if options.docComments == .beforeNonLocalDeclarations || declarationToken != .keyword("func") {
                 return false
             }
-            if options.docComments == .beforeDeclarations,
-               let previousToken = index(of: .nonSpaceOrCommentOrLinebreak, before: startIndex),
-               tokens[previousToken] != .startOfScope("{")
-            {
+            if options.docComments == .beforeDeclarations, hasExecutableCode(before: startIndex) {
                 return false
             }
         }
@@ -212,6 +220,33 @@ extension Formatter {
 
         // Comments inside conditional statements are not doc comments
         return !isConditionalStatement(at: startIndex)
+    }
+
+    /// Whether the local scope contains anything other than local function and type
+    /// declarations between its opening brace and the given index.
+    func hasExecutableCode(before startIndex: Int) -> Bool {
+        var cursor = startIndex
+        while let previousToken = index(of: .nonSpaceOrCommentOrLinebreak, before: cursor) {
+            switch tokens[previousToken] {
+            case .startOfScope("{"):
+                return false
+            case .endOfScope("}"):
+                guard let scopeStart = startOfScope(at: previousToken),
+                      let keywordIndex = indexOfLastSignificantKeyword(
+                          at: scopeStart,
+                          excluding: ["throws", "rethrows", "async", "where"]
+                      ),
+                      case let .keyword(keyword) = tokens[keywordIndex],
+                      ["func", "struct", "class", "enum", "actor"].contains(keyword)
+                else {
+                    return true
+                }
+                cursor = startOfModifiers(at: keywordIndex, includingAttributes: true)
+            default:
+                return true
+            }
+        }
+        return false
     }
 
     /// Returns true if the declaration block immediately following `endOfComment` is consecutive

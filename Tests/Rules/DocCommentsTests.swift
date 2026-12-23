@@ -93,8 +93,7 @@ final class DocCommentsTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, output, rule: .docComments,
-                       exclude: [.spaceInsideComments, .propertyTypes])
+        testFormatting(for: input, output, rule: .docComments, exclude: [.propertyTypes])
     }
 
     func testConvertDocCommentsToComments() {
@@ -178,8 +177,7 @@ final class DocCommentsTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, output, rule: .docComments,
-                       exclude: [.spaceInsideComments, .redundantVariable, .propertyTypes])
+        testFormatting(for: input, output, rule: .docComments, exclude: [.redundantVariable])
     }
 
     func testPreservesDocComments() {
@@ -256,7 +254,7 @@ final class DocCommentsTests: XCTestCase {
         """
 
         let options = FormatOptions(docComments: .preserve)
-        testFormatting(for: input, output, rule: .docComments, options: options, exclude: [.spaceInsideComments, .redundantVariable, .propertyTypes])
+        testFormatting(for: input, output, rule: .docComments, options: options, exclude: [.redundantVariable])
     }
 
     func testDoesntConvertCommentBeforeConsecutivePropertiesToDocComment() {
@@ -861,6 +859,87 @@ final class DocCommentsTests: XCTestCase {
         testFormatting(for: input, output, rule: .docComments)
     }
 
+    func testPreservesDocCommentOnLocalFunctionAfterOtherLocalFunctions() {
+        let input = """
+        func outer() {
+            /// Doc comment on the first local function.
+            func first() {}
+
+            /// Doc comment on the second local function.
+            @Sendable
+            func second() throws where T: Equatable {}
+
+            /// Doc comment on the third local function.
+            func third() {}
+        }
+        """
+
+        testFormatting(for: input, rule: .docComments)
+    }
+
+    func testPreservesDocCommentOnLocalFunctionAfterLocalTypes() {
+        let input = """
+        func outer() {
+            struct Helper {
+                func run() {}
+            }
+
+            enum Mode {
+                case a
+            }
+
+            /// Doc comment on a local function after local types.
+            func inner() {}
+        }
+        """
+
+        testFormatting(for: input, rule: .docComments)
+    }
+
+    func testConvertsLocalFunctionDocCommentAfterStatementFollowingLocalFunction() {
+        let input = """
+        func outer() {
+            func first() {}
+            let value = foo()
+            /// Doc comment on a local function after executable code.
+            func second() {}
+        }
+        """
+
+        let output = """
+        func outer() {
+            func first() {}
+            let value = foo()
+            // Doc comment on a local function after executable code.
+            func second() {}
+        }
+        """
+
+        testFormatting(for: input, output, rule: .docComments)
+    }
+
+    func testConvertsLocalFunctionDocCommentAfterTrailingClosureCall() {
+        let input = """
+        func outer() {
+            func first() {}
+            items.forEach { print($0) }
+            /// Doc comment on a local function after executable code.
+            func second() {}
+        }
+        """
+
+        let output = """
+        func outer() {
+            func first() {}
+            items.forEach { print($0) }
+            // Doc comment on a local function after executable code.
+            func second() {}
+        }
+        """
+
+        testFormatting(for: input, output, rule: .docComments)
+    }
+
     func testBeforeDeclarationsAndLocalFunctionsPreservesLocalFunctionDocCommentAfterExecutableCode() {
         let input = """
         func outer() {
@@ -1094,6 +1173,42 @@ final class DocCommentsTests: XCTestCase {
         """
 
         testFormatting(for: input, [output], rules: [.docComments, .spaceInsideComments, .trailingSpace])
+    }
+
+    func testCommentConvertedToDocCommentIsWrapped() {
+        let input = """
+        // A comment that is long enough to wrap
+        let foo = 5
+        """
+
+        let output = """
+        /// A comment that is long
+        /// enough to wrap
+        let foo = 5
+        """
+
+        testFormatting(for: input, [output], rules: [.docComments, .wrapSingleLineComments],
+                       options: FormatOptions(maxWidth: 30))
+    }
+
+    func testTrailingDocCommentConvertedToCommentIsWrapped() {
+        let input = """
+        func foo() {
+            bar() /// a long comment
+            baz()
+        }
+        """
+
+        let output = """
+        func foo() {
+            bar() // a long
+            // comment
+            baz()
+        }
+        """
+
+        testFormatting(for: input, [output], rules: [.docComments, .wrapSingleLineComments],
+                       options: FormatOptions(maxWidth: 20))
     }
 
     func testDocCommentBeforeConditionalAttributes() {

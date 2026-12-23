@@ -76,6 +76,31 @@ final class RedundantSelfTests: XCTestCase {
         testFormatting(for: input, output, rule: .redundantSelf)
     }
 
+    private func testProjectFormatting(
+        for input: String,
+        _ output: String,
+        declarations: String,
+        file: StaticString = #file,
+        line: UInt = #line
+    ) throws {
+        _ = FormatRules.all
+        let declarationsURL = URL(fileURLWithPath: "/Project/Sources/App/Declarations.swift")
+        let callURL = URL(fileURLWithPath: "/Project/Sources/App/Call.swift")
+        let projectIndex = ProjectIndex(files: [
+            declarationsURL.path: makeSourceFileIndex(from: declarations, moduleIdentifiers: ["App"]),
+            callURL.path: makeSourceFileIndex(from: input, moduleIdentifiers: ["App"]),
+        ])
+        let result = try applyRules(
+            [.redundantSelf],
+            to: tokenize(input),
+            with: .default,
+            trackChanges: false,
+            range: nil,
+            context: FormattingContext(currentFileURL: callURL, projectIndex: projectIndex)
+        )
+        XCTAssertEqual(sourceCode(for: result.tokens), output, file: file, line: line)
+    }
+
     // explicitSelf = .remove
 
     func testSimpleRemoveRedundantSelf() {
@@ -86,6 +111,47 @@ final class RedundantSelfTests: XCTestCase {
         func foo() { bar() }
         """
         testFormatting(for: input, output, rule: .redundantSelf, exclude: [.wrapFunctionBodies])
+    }
+
+    func testProjectAutoclosureSignaturesPreserveSelfOnlyInMatchingArguments() throws {
+        let declarations = """
+        func verify(expression: @autoclosure () -> Bool, message: String = "") {}
+        func verify(value: Bool) {}
+        func check(message: String = "", expression: @autoclosure () -> Bool) {}
+        func ambiguous(expression: @autoclosure () -> Bool) {}
+        func ambiguous(expression: Bool) {}
+        func nested(_ value: Bool) -> Bool { value }
+        """
+        let input = """
+        struct Example {
+            var value: Bool
+            var message: String
+
+            func test() {
+                verify(expression: self.value, message: self.message)
+                verify(value: self.value)
+                check(expression: self.value)
+                verify(expression: nested(self.value))
+                ambiguous(expression: self.value)
+            }
+        }
+        """
+        let output = """
+        struct Example {
+            var value: Bool
+            var message: String
+
+            func test() {
+                verify(expression: self.value, message: message)
+                verify(value: value)
+                check(expression: self.value)
+                verify(expression: nested(self.value))
+                ambiguous(expression: self.value)
+            }
+        }
+        """
+
+        try testProjectFormatting(for: input, output, declarations: declarations)
     }
 
     func testRemoveSelfInsideStringInterpolation() {
@@ -367,14 +433,14 @@ final class RedundantSelfTests: XCTestCase {
         let input = """
         var foo: Int { set { self.newValue = newValue } get { return 0 } }
         """
-        testFormatting(for: input, rule: .redundantSelf, exclude: [.wrapFunctionBodies, .wrapPropertyBodies])
+        testFormatting(for: input, rule: .redundantSelf, exclude: [.wrapPropertyBodies])
     }
 
     func testNoRemoveSelfForCustomNewValueInSet() {
         let input = """
         var foo: Int { set(n00b) { self.n00b = n00b } get { return 0 } }
         """
-        testFormatting(for: input, rule: .redundantSelf, exclude: [.wrapFunctionBodies, .wrapPropertyBodies])
+        testFormatting(for: input, rule: .redundantSelf, exclude: [.wrapPropertyBodies])
     }
 
     func testNoRemoveSelfForNewValueInWillSet() {
@@ -426,7 +492,7 @@ final class RedundantSelfTests: XCTestCase {
         let output = """
         var foo: Int { return bar }
         """
-        testFormatting(for: input, output, rule: .redundantSelf, exclude: [.wrapFunctionBodies, .wrapPropertyBodies])
+        testFormatting(for: input, output, rule: .redundantSelf, exclude: [.wrapPropertyBodies])
     }
 
     func testRemoveSelfFromOptionalComputedVar() {
@@ -436,7 +502,7 @@ final class RedundantSelfTests: XCTestCase {
         let output = """
         var foo: Int? { return bar }
         """
-        testFormatting(for: input, output, rule: .redundantSelf, exclude: [.wrapFunctionBodies, .wrapPropertyBodies])
+        testFormatting(for: input, output, rule: .redundantSelf, exclude: [.wrapPropertyBodies])
     }
 
     func testRemoveSelfFromNamespacedComputedVar() {
@@ -446,7 +512,7 @@ final class RedundantSelfTests: XCTestCase {
         let output = """
         var foo: Swift.String { return bar }
         """
-        testFormatting(for: input, output, rule: .redundantSelf, exclude: [.wrapFunctionBodies, .wrapPropertyBodies])
+        testFormatting(for: input, output, rule: .redundantSelf, exclude: [.wrapPropertyBodies])
     }
 
     func testRemoveSelfFromGenericComputedVar() {
@@ -456,7 +522,7 @@ final class RedundantSelfTests: XCTestCase {
         let output = """
         var foo: Foo<Int> { return bar }
         """
-        testFormatting(for: input, output, rule: .redundantSelf, exclude: [.wrapFunctionBodies, .wrapPropertyBodies])
+        testFormatting(for: input, output, rule: .redundantSelf, exclude: [.wrapPropertyBodies])
     }
 
     func testRemoveSelfFromComputedArrayVar() {
@@ -466,7 +532,7 @@ final class RedundantSelfTests: XCTestCase {
         let output = """
         var foo: [Int] { return bar }
         """
-        testFormatting(for: input, output, rule: .redundantSelf, exclude: [.wrapFunctionBodies, .wrapPropertyBodies])
+        testFormatting(for: input, output, rule: .redundantSelf, exclude: [.wrapPropertyBodies])
     }
 
     func testRemoveSelfFromVarSetter() {
@@ -553,7 +619,7 @@ final class RedundantSelfTests: XCTestCase {
         let output = """
         func foo(bar _: Int) { baz = 5 }
         """
-        testFormatting(for: input, output, rule: .redundantSelf, exclude: [.wrapFunctionBodies, .wrapPropertyBodies])
+        testFormatting(for: input, output, rule: .redundantSelf, exclude: [.wrapFunctionBodies])
     }
 
     func testRemoveSelfFromVarMatchingUnusedArgument() {
@@ -1084,6 +1150,84 @@ final class RedundantSelfTests: XCTestCase {
                        exclude: [.propertyTypes])
     }
 
+    func testNoRemoveSelfInFunctionMatchingSelfRequiredWildcard() {
+        let input = """
+        class Foo {
+            let foo = 1
+            func testFoo() {
+                logEvent(self.foo)
+            }
+        }
+        """
+        let options = FormatOptions(selfRequired: ["log*"])
+        testFormatting(for: input, rule: .redundantSelf, options: options)
+    }
+
+    func testNoRemoveSelfInExtensionOfSelfRequiredType() {
+        let input = """
+        private extension SomeType {
+            var analyticsName: String {
+                self.title
+            }
+        }
+        """
+        let options = FormatOptions(selfRequired: ["SomeType"])
+        testFormatting(for: input, rule: .redundantSelf, options: options)
+    }
+
+    func testNoRemoveSelfInExtensionOfTypeMatchingSelfRequiredWildcard() {
+        let input = """
+        extension MyFeatureState.ObservableState {
+            var analyticsName: String {
+                self.title
+            }
+        }
+        """
+        let options = FormatOptions(selfRequired: ["*.ObservableState"])
+        testFormatting(for: input, rule: .redundantSelf, options: options)
+    }
+
+    func testNoRemoveSelfInNestedTypeMatchingSelfRequiredWildcard() {
+        let input = """
+        struct MyFeatureState {
+            var count: Int
+
+            var doubled: Int {
+                count * 2
+            }
+
+            struct ObservableState {
+                var title: String
+
+                var analyticsName: String {
+                    self.title
+                }
+            }
+        }
+        """
+        let options = FormatOptions(selfRequired: ["*.ObservableState"])
+        testFormatting(for: input, rule: .redundantSelf, options: options)
+    }
+
+    func testRemoveSelfInExtensionOfTypeNotMatchingSelfRequiredWildcard() {
+        let input = """
+        extension MyFeatureState.Action {
+            var analyticsName: String {
+                self.title
+            }
+        }
+        """
+        let output = """
+        extension MyFeatureState.Action {
+            var analyticsName: String {
+                title
+            }
+        }
+        """
+        let options = FormatOptions(selfRequired: ["*.ObservableState"])
+        testFormatting(for: input, output, rule: .redundantSelf, options: options)
+    }
+
     func testSelfRemovedFromSwitchCaseWhere() {
         let input = """
         class Foo {
@@ -1429,7 +1573,7 @@ final class RedundantSelfTests: XCTestCase {
         }
         """
         let options = FormatOptions(swiftVersion: "5.3")
-        testFormatting(for: input, output, rule: .redundantSelf, options: options)
+        testFormatting(for: input, output, rule: .redundantSelf, options: options, exclude: [.explicitSelfCapture])
     }
 
     func testRedundantSelfKeepsSelfInNestedClosureWithNoExplicitStrongCapture() {
@@ -1479,7 +1623,7 @@ final class RedundantSelfTests: XCTestCase {
         }
         """
         let options = FormatOptions(swiftVersion: "5.3")
-        testFormatting(for: input, output, rule: .redundantSelf, options: options)
+        testFormatting(for: input, output, rule: .redundantSelf, options: options, exclude: [.explicitSelfCapture])
     }
 
     func testRedundantSelfRemovesSelfInClosureCapturingStruct() {
@@ -1565,7 +1709,7 @@ final class RedundantSelfTests: XCTestCase {
                         print(self.bar)
                     }
                     closure { [self] in
-                        print(bar)
+                        print(self.bar)
                     }
                     print(bar)
                 }
@@ -1591,6 +1735,116 @@ final class RedundantSelfTests: XCTestCase {
         let options = FormatOptions(swiftVersion: "5.8")
         testFormatting(for: input, output, rule: .redundantSelf,
                        options: options, exclude: [.redundantOptionalBinding, .blankLinesAfterGuardStatements])
+    }
+
+    func testRedundantSelfPreservesSelfInNestedClosureCapturingUnwrappedWeakSelfInSwift5Mode() {
+        // In the Swift 5 language mode, capturing a `self` that was unwrapped from an outer
+        // `[weak self]` capture doesn't enable implicit self in the nested closure.
+        let input = """
+        class Foo {
+            var bar = 0
+
+            func baaz() {
+                closure { [weak self] in
+                    guard let self else {
+                        return
+                    }
+
+                    self.bar += 1
+                    closure { [self] in
+                        self.bar += 1
+                    }
+                    closure { [unowned self] in
+                        self.bar += 1
+                    }
+                    closure { [weak self] in
+                        guard let self else {
+                            return
+                        }
+
+                        self.bar += 1
+                    }
+                }
+            }
+        }
+        """
+        let output = """
+        class Foo {
+            var bar = 0
+
+            func baaz() {
+                closure { [weak self] in
+                    guard let self else {
+                        return
+                    }
+
+                    bar += 1
+                    closure { [self] in
+                        self.bar += 1
+                    }
+                    closure { [unowned self] in
+                        self.bar += 1
+                    }
+                    closure { [weak self] in
+                        guard let self else {
+                            return
+                        }
+
+                        bar += 1
+                    }
+                }
+            }
+        }
+        """
+        let options = FormatOptions(swiftVersion: "6.2", languageMode: "5")
+        testFormatting(for: input, output, rule: .redundantSelf, options: options)
+    }
+
+    func testRedundantSelfRemovesSelfInNestedClosureCapturingUnwrappedWeakSelfInSwift6Mode() {
+        let input = """
+        class Foo {
+            var bar = 0
+
+            func baaz() {
+                closure { [weak self] in
+                    guard let self else {
+                        return
+                    }
+
+                    self.bar += 1
+                    closure { [self] in
+                        self.bar += 1
+                    }
+                    closure { [unowned self] in
+                        self.bar += 1
+                    }
+                }
+            }
+        }
+        """
+        let output = """
+        class Foo {
+            var bar = 0
+
+            func baaz() {
+                closure { [weak self] in
+                    guard let self else {
+                        return
+                    }
+
+                    bar += 1
+                    closure { [self] in
+                        bar += 1
+                    }
+                    closure { [unowned self] in
+                        bar += 1
+                    }
+                }
+            }
+        }
+        """
+        let options = FormatOptions(swiftVersion: "6.2", languageMode: "6")
+        testFormatting(for: input, output, rule: .redundantSelf, options: options)
     }
 
     func testWeakSelfNotRemovedIfNotUnwrapped() {
@@ -1795,7 +2049,7 @@ final class RedundantSelfTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, rule: .redundantSelf)
+        testFormatting(for: input, rule: .redundantSelf, exclude: [.explicitSelfCapture])
     }
 
     func testSelfNotRemovedWhenPropertyIsKeyword() {
@@ -1956,7 +2210,8 @@ final class RedundantSelfTests: XCTestCase {
             func doB() {}
         }
         """
-        testFormatting(for: input, output, rule: .redundantSelf,
+        let outputWithCapture = output.replacingOccurrences(of: "B.method { mode in", with: "B.method { [self] mode in")
+        testFormatting(for: input, [output, outputWithCapture], rules: [.redundantSelf],
                        options: FormatOptions(swiftVersion: "5.8"))
     }
 
@@ -2050,6 +2305,54 @@ final class RedundantSelfTests: XCTestCase {
         let options = FormatOptions(swiftVersion: "5.4")
         testFormatting(for: input, output, rule: .redundantSelf,
                        options: options)
+    }
+
+    func testProjectSelfNotRemovedInExtensionOfTypeWithDynamicMemberLookupInAnotherFile() throws {
+        let declarations = """
+        @dynamicMemberLookup
+        struct Foo {
+            subscript(dynamicMember foo: String) -> String {
+                foo + "bar"
+            }
+        }
+        """
+        let input = """
+        extension Foo {
+            func bar() {
+                if self.foo == "foobar" {
+                    return
+                }
+            }
+        }
+        """
+        try testProjectFormatting(for: input, input, declarations: declarations)
+    }
+
+    func testProjectSelfRemovedInExtensionOfTypeWithoutDynamicMemberLookupInAnotherFile() throws {
+        let declarations = """
+        struct Foo {
+            var foo: String
+        }
+        """
+        let input = """
+        extension Foo {
+            func bar() {
+                if self.foo == "foobar" {
+                    return
+                }
+            }
+        }
+        """
+        let output = """
+        extension Foo {
+            func bar() {
+                if foo == "foobar" {
+                    return
+                }
+            }
+        }
+        """
+        try testProjectFormatting(for: input, output, declarations: declarations)
     }
 
     func testNoRemoveSelfAfterGuardCaseLetWithExplicitNamespace() {
@@ -2636,7 +2939,7 @@ final class RedundantSelfTests: XCTestCase {
         }
         """
         let options = FormatOptions(explicitSelf: .insert)
-        testFormatting(for: input, rule: .redundantSelf, options: options, exclude: [.wrapFunctionBodies, .wrapPropertyBodies])
+        testFormatting(for: input, rule: .redundantSelf, options: options, exclude: [.wrapFunctionBodies])
     }
 
     func testNoInsertSelfForNestedVarReference() {
@@ -3218,7 +3521,7 @@ final class RedundantSelfTests: XCTestCase {
         }
         """
         let options = FormatOptions(explicitSelf: .insert)
-        testFormatting(for: input, rule: .redundantSelf, options: options, exclude: [.wrapFunctionBodies, .wrapPropertyBodies])
+        testFormatting(for: input, rule: .redundantSelf, options: options, exclude: [.wrapPropertyBodies])
     }
 
     func testNoInsertSelfInCaptureList2() {
@@ -3232,7 +3535,7 @@ final class RedundantSelfTests: XCTestCase {
         }
         """
         let options = FormatOptions(explicitSelf: .insert)
-        testFormatting(for: input, rule: .redundantSelf, options: options, exclude: [.wrapFunctionBodies, .wrapPropertyBodies])
+        testFormatting(for: input, rule: .redundantSelf, options: options, exclude: [.wrapPropertyBodies])
     }
 
     func testNoInsertSelfInCaptureList3() {
@@ -3249,7 +3552,7 @@ final class RedundantSelfTests: XCTestCase {
         }
         """
         let options = FormatOptions(explicitSelf: .insert)
-        testFormatting(for: input, rule: .redundantSelf, options: options, exclude: [.wrapFunctionBodies, .wrapPropertyBodies])
+        testFormatting(for: input, rule: .redundantSelf, options: options, exclude: [.wrapPropertyBodies])
     }
 
     func testBodilessFunctionDoesntBreakParser() {
@@ -4459,7 +4762,7 @@ final class RedundantSelfTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, rule: .redundantSelf, exclude: [.spaceInsideBraces, .wrapPropertyBodies])
+        testFormatting(for: input, rule: .redundantSelf, exclude: [.wrapPropertyBodies])
     }
 
     func testForAwaitParsingError() {
@@ -4547,9 +4850,7 @@ final class RedundantSelfTests: XCTestCase {
         }
         """
         let options = FormatOptions(swiftVersion: "5.1")
-        testFormatting(for: input, rule: .redundantSelf, options: options, exclude: [
-            .emptyBraces, .wrapConditionalBodies, .blankLinesAfterGuardStatements,
-        ])
+        testFormatting(for: input, rule: .redundantSelf, options: options, exclude: [.wrapConditionalBodies, .blankLinesAfterGuardStatements])
     }
 
     func testStaticFunctionReturningTypedThrowsClosure() {
@@ -4573,9 +4874,7 @@ final class RedundantSelfTests: XCTestCase {
         }
         """
         let options = FormatOptions(swiftVersion: "5.1")
-        testFormatting(for: input, rule: .redundantSelf, options: options, exclude: [
-            .emptyBraces, .wrapConditionalBodies, .blankLinesAfterGuardStatements,
-        ])
+        testFormatting(for: input, rule: .redundantSelf, options: options, exclude: [.wrapConditionalBodies, .blankLinesAfterGuardStatements])
     }
 
     func testStaticFunctionReturningClosure() {
@@ -4653,7 +4952,7 @@ final class RedundantSelfTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .redundantSelf, exclude: [.blankLinesAfterGuardStatements])
+        testFormatting(for: input, output, rule: .redundantSelf)
     }
 
     func testRedundantSelfBeforeIfLetElse() {
@@ -4985,7 +5284,7 @@ final class RedundantSelfTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, rule: .redundantSelf, exclude: [.blankLinesAfterGuardStatements])
+        testFormatting(for: input, rule: .redundantSelf)
     }
 
     func testSelfNotRemovedAfterGuardLetWithMultipleMembers() {
@@ -5005,7 +5304,7 @@ final class RedundantSelfTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, rule: .redundantSelf, exclude: [.blankLinesAfterGuardStatements])
+        testFormatting(for: input, rule: .redundantSelf)
     }
 
     func testSelfNotRemovedAfterGuardLetShadowingSwift5() {
@@ -5027,7 +5326,7 @@ final class RedundantSelfTests: XCTestCase {
         }
         """
         let options = FormatOptions(swiftVersion: "5.9")
-        testFormatting(for: input, rule: .redundantSelf, options: options, exclude: [.blankLinesAfterGuardStatements])
+        testFormatting(for: input, rule: .redundantSelf, options: options)
     }
 
     func testSelfNotRemovedInGuardElseWhenParamShadowsProperty() {
@@ -5045,7 +5344,7 @@ final class RedundantSelfTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, rule: .redundantSelf, exclude: [.blankLinesAfterGuardStatements])
+        testFormatting(for: input, rule: .redundantSelf)
     }
 
     func testRedundantSelfWithSwitchExpressionInIfLetBindingChain() {
@@ -5066,8 +5365,7 @@ final class RedundantSelfTests: XCTestCase {
         }
         """
         let options = FormatOptions(swiftVersion: "5.9")
-        testFormatting(for: input, rule: .redundantSelf, options: options,
-                       exclude: [.braces, .indent, .redundantOptionalBinding, .wrapMultilineConditionalAssignment])
+        testFormatting(for: input, rule: .redundantSelf, options: options, exclude: [.indent, .wrapMultilineConditionalAssignment])
     }
 
     func testRedundantSelfWithSwitchExpressionInGuardLetBindingChain() {
@@ -5086,11 +5384,7 @@ final class RedundantSelfTests: XCTestCase {
         }
         """
         let options = FormatOptions(swiftVersion: "5.9")
-        testFormatting(for: input, rule: .redundantSelf, options: options,
-                       exclude: [.blankLinesAfterGuardStatements,
-                                 .redundantOptionalBinding,
-                                 .wrapConditionalBodies,
-                                 .wrapMultilineConditionalAssignment])
+        testFormatting(for: input, rule: .redundantSelf, options: options, exclude: [.blankLinesAfterGuardStatements, .wrapConditionalBodies, .wrapMultilineConditionalAssignment])
     }
 
     func testParameterPackExpansionInReturnTypeIsNotRepeatLoop() {

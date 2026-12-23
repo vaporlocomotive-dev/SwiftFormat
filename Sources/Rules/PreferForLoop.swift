@@ -13,6 +13,18 @@ public extension FormatRule {
         help: "Convert functional `forEach` calls to for loops.",
         options: ["anonymous-for-each", "single-line-for-each"]
     ) { formatter in
+        // Project types with their own `forEach` method, which may not conform to `Sequence`
+        let project = formatter.tokens.contains(.identifier("forEach")) ? formatter.projectIndexOrCurrentFile() : nil
+        let customForEachTypes = project.map(formatter.typesDeclaringForEach) ?? []
+        // Bindings are also needed to find implicitly unwrapped optionals, like `var foo: Foo!`
+        let mayDeclareImplicitlyUnwrappedOptionals = project != nil && formatter.tokens.contains(.operator("!", .postfix))
+        let bindings = customForEachTypes.isEmpty && !mayDeclareImplicitlyUnwrappedOptionals
+            ? [:] : formatter.explicitBindingTypes()
+        let customForEachProperties = project.map {
+            formatter.properties(ofTypeIn: customForEachTypes, in: $0)
+        } ?? []
+        // Computed on first use, since most files don't need them
+        var implicitlyUnwrappedProperties: [SourceFileIndex.PropertyDeclaration]?
         formatter.forEach(.identifier("forEach")) { forEachIndex, _ in
             // Make sure this is a function call preceded by a `.`
             guard let functionCallDotIndex = formatter.index(of: .nonSpaceOrCommentOrLinebreak, before: forEachIndex),
@@ -42,10 +54,9 @@ public extension FormatRule {
                 .tokens[closureOpenBraceIndex ..< closureCloseBraceIndex].contains(where: \.isLinebreak)
             else { return }
 
-            // Ignore closures with capture lists for now since they're rare
-            // in this context and add complexity
-            guard let firstIndexInClosureBody = formatter.index(of: .nonSpaceOrCommentOrLinebreak, after: closureOpenBraceIndex),
-                  formatter.tokens[firstIndexInClosureBody] != .startOfScope("[")
+            // A for loop cannot preserve a closure's attributes or capture list.
+            guard let first = formatter.next(.nonSpaceOrCommentOrLinebreak, after: closureOpenBraceIndex),
+                  !first.isAttribute, first != .startOfScope("[")
             else { return }
 
             // Parse the value that `forEach` is being called on
@@ -131,6 +142,29 @@ public extension FormatRule {
             // would be a pretty obvious downgrade.
             if formatter.tokens[forLoopSubjectRange].contains(where: \.isLinebreak) {
                 return
+            }
+
+            if formatter.isForEachCall(
+                on: forLoopSubjectRange, ofTypeIn: customForEachTypes,
+                bindings: bindings, properties: customForEachProperties
+            ) {
+                return
+            }
+
+            // A collection literal of implicitly unwrapped optionals is inferred as an array
+            // of optionals in a for loop, but `forEach` unwraps the elements for its closure.
+            if formatter.tokens[forLoopSubjectRange].contains(.startOfScope("[")) {
+                if implicitlyUnwrappedProperties == nil {
+                    implicitlyUnwrappedProperties = project.map {
+                        $0.propertyDeclarations().filter { !$0.isStatic && $0.type?.hasSuffix("!") == true }
+                    } ?? []
+                }
+                if formatter.containsImplicitlyUnwrappedLiteralElement(
+                    in: forLoopSubjectRange, bindings: bindings,
+                    properties: implicitlyUnwrappedProperties ?? []
+                ) {
+                    return
+                }
             }
 
             // The names of the argument to the `forEach` closure.
@@ -292,6 +326,99 @@ public extension FormatRule {
 }
 
 extension Formatter {
+    /// The types in the project with an instance member named `forEach`
+    func typesDeclaringForEach(in project: ProjectIndex) -> Set<String> {
+        let fileURL = currentFileURL ?? URL(fileURLWithPath: "/SwiftFormat/Input.swift")
+        return Set(project.memberNamesByType(visibleFrom: fileURL).instance.compactMap { type, members in
+            members.contains("forEach") ? type : nil
+        })
+    }
+
+    /// The instance properties in the project declared with one of the given types
+    func properties(
+        ofTypeIn types: Set<String>,
+        in project: ProjectIndex
+    ) -> [SourceFileIndex.PropertyDeclaration] {
+        guard !types.isEmpty else { return [] }
+        return project.propertyDeclarations().filter { property in
+            !property.isStatic && property.type.map { types.contains(baseTypeName(of: $0)) } == true
+        }
+    }
+
+    /// Whether `forEach` is called on a single identifier declared with one of the given types.
+    /// Leaving a call unchanged is always safe, so any matching declaration in scope is enough.
+    func isForEachCall(
+        on subjectRange: ClosedRange<Int>,
+        ofTypeIn types: Set<String>,
+        bindings: [String: [ExplicitBindingType]],
+        properties: [SourceFileIndex.PropertyDeclaration]
+    ) -> Bool {
+        guard !types.isEmpty, subjectRange.count == 1,
+              case let .identifier(name) = tokens[subjectRange.lowerBound]
+        else { return false }
+        // A local, parameter or property in scope
+        if bindings[name, default: []].contains(where: {
+            $0.scope?.range.contains(subjectRange.lowerBound) != false && types.contains(baseTypeName(of: $0.type))
+        }) {
+            return true
+        }
+        // A property of the enclosing type, which can be declared in another extension or file
+        guard properties.contains(where: { $0.name == name }),
+              let enclosingType = parseEnclosingType(containing: subjectRange.lowerBound)?.fullyQualifiedName
+        else { return false }
+        return properties.contains { $0.name == name && $0.declaringType == enclosingType }
+    }
+
+    /// Whether the given range contains a collection literal with an element, key or value that is
+    /// a variable, parameter or property declared as an implicitly unwrapped optional, like `[a, b]`
+    /// for `var a: String!`. Only explicitly typed declarations are detected.
+    func containsImplicitlyUnwrappedLiteralElement(
+        in range: ClosedRange<Int>,
+        bindings: [String: [ExplicitBindingType]],
+        properties: [SourceFileIndex.PropertyDeclaration]
+    ) -> Bool {
+        range.contains { i in
+            guard case let .identifier(name) = tokens[i],
+                  let startOfLiteral = startOfScope(at: i), range.contains(startOfLiteral),
+                  tokens[startOfLiteral] == .startOfScope("["), !isSubscriptOrFunctionCall(at: startOfLiteral),
+                  let nextIndex = index(of: .nonSpaceOrCommentOrLinebreak, after: i),
+                  [.delimiter(","), .delimiter(":"), .endOfScope("]")].contains(tokens[nextIndex]),
+                  var startOfElement = index(of: .nonSpaceOrCommentOrLinebreak, before: i)
+            else { return false }
+
+            // Allow `self.foo` as well as `foo`
+            if tokens[startOfElement] == .operator(".", .infix) {
+                guard let selfIndex = index(of: .nonSpaceOrCommentOrLinebreak, before: startOfElement),
+                      tokens[selfIndex] == .identifier("self"),
+                      let previousIndex = index(of: .nonSpaceOrCommentOrLinebreak, before: selfIndex)
+                else { return false }
+                startOfElement = previousIndex
+            }
+            guard [.startOfScope("["), .delimiter(","), .delimiter(":")].contains(tokens[startOfElement]) else {
+                return false
+            }
+
+            // A local, parameter or property in scope
+            if let binding = bindings[name]?.last(where: { $0.scope?.range.contains(range.lowerBound) != false }) {
+                return binding.type.hasSuffix("!")
+            }
+            // A property of the enclosing type, which can be declared in another extension or file
+            guard properties.contains(where: { $0.name == name }),
+                  let enclosingType = parseEnclosingType(containing: i)?.fullyQualifiedName
+            else { return false }
+            return properties.contains { $0.name == name && $0.declaringType == enclosingType }
+        }
+    }
+
+    /// The type name without ownership modifiers, generic arguments and optionality,
+    /// like `Pool` for `inout Pool<Int>?`
+    func baseTypeName(of type: String) -> String {
+        tokenize(type)
+            .drop(while: { $0.isSpace || ["inout", "borrowing", "consuming", "sending", "any", "some"].contains($0.string) })
+            .prefix(while: { $0.isIdentifier || $0.isOperator(".") })
+            .string
+    }
+
     /// Returns the start index of the chain component ending at the given index
     func startOfChainComponent(at index: Int, forLoopSubjectIdentifier: inout String?) -> Int? {
         // The previous item in a dot chain can either be:
@@ -364,16 +491,7 @@ extension Formatter {
             case .keyword("for"):
                 bodyStart = self.index(of: .keyword("in"), after: index).flatMap { startOfForLoopBody(after: $0) }
             case .keyword("while"):
-                // The `while` of a `repeat { ... } while` loop has no body of its own
-                if let previousIndex = self.index(of: .nonSpaceOrCommentOrLinebreak, before: index),
-                   tokens[previousIndex] == .endOfScope("}"),
-                   let previousScopeStart = startOfScope(at: previousIndex),
-                   last(.nonSpaceOrCommentOrLinebreak, before: previousScopeStart) == .keyword("repeat")
-                {
-                    bodyStart = nil
-                } else {
-                    bodyStart = self.index(of: .startOfScope("{"), after: index)
-                }
+                bodyStart = isRepeatWhileCondition(at: index) ? nil : self.index(of: .startOfScope("{"), after: index)
             case .keyword("repeat"):
                 bodyStart = self.index(of: .nonSpaceOrCommentOrLinebreak, after: index)
             default:

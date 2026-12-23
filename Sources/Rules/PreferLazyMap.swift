@@ -13,6 +13,7 @@ public extension FormatRule {
         help: "Prefer `lazy.map` over `map` before single-pass operations like `min()`.",
         disabledByDefault: true
     ) { formatter in
+        let bindings = formatter.tokens.contains(.identifier("map")) ? formatter.explicitBindingTypes() : [:]
         formatter.forEach(.identifier("map")) { mapIndex, _ in
             // Require a member call with a trailing closure: something `.map { ... }`.
             // `.map(transform)` is left alone — detecting where to insert `.lazy` safely across
@@ -83,6 +84,26 @@ public extension FormatRule {
                 else { return }
             }
 
+            guard !formatter.closureCapturesReduceIntoAccumulator(at: openBraceIndex, endingAt: closeBraceIndex)
+            else { return }
+
+            // A lazy `map` runs its closure in between the consumer's steps rather than all up front.
+            // If the consumer's arguments refer to a name the map closure also uses, the consumer may
+            // change it partway through (`offset += 1` in a `reduce` closure), and later elements would
+            // then be mapped with the new value. Whether a name is changed can't be told reliably from
+            // the tokens alone (a mutating method call changes it too), so leave these alone.
+            guard !formatter.consumerCall(at: callIndex, sharesNamesWithClosureAt: openBraceIndex)
+            else { return }
+
+            // `AsyncSequence` has `map` and async versions of these consumers, but no `lazy`. Calls to
+            // them have to be awaited, so leave an awaited chain alone: its receiver may be one.
+            guard !formatter.isAwaited(at: mapIndex) else { return }
+
+            // Combine publishers also have `map` and these consumers, but no `lazy`. Leave the chain
+            // alone when the receiver is a publisher or has an explicit non-collection type.
+            guard !formatter.memberCallReceiverIsPublisherOrNonCollection(endingAt: dotBeforeMap, bindings: bindings)
+            else { return }
+
             formatter.insert([.identifier("lazy"), .operator(".", .infix)], at: mapIndex)
         }
     } examples: {
@@ -102,6 +123,208 @@ public extension FormatRule {
 }
 
 extension Formatter {
+    /// Whether the call starting at `callIndex`, including any trailing closure, refers to a bare name
+    /// that the body of the closure starting at `closureIndex` also refers to, other than the
+    /// closure's own arguments.
+    func consumerCall(at callIndex: Int, sharesNamesWithClosureAt closureIndex: Int) -> Bool {
+        guard let closureEnd = endOfScope(at: closureIndex),
+              var callEnd = endOfScope(at: callIndex)
+        else { return true }
+
+        if tokens[callIndex] == .startOfScope("("),
+           let next = index(of: .nonSpaceOrCommentOrLinebreak, after: callEnd),
+           tokens[next] == .startOfScope("{"), isStartOfClosure(at: next),
+           let trailingClosureEnd = endOfScope(at: next)
+        {
+            callEnd = trailingClosureEnd
+        }
+
+        let arguments = parseClosureArguments(at: closureIndex)
+        let argumentNames = closureLocalNames(arguments)
+        let bodyStart = (arguments?.inKeywordIndex ?? closureIndex) + 1
+
+        func bareNames(in range: Range<Int>) -> Set<String> {
+            var names = Set<String>()
+            for index in range {
+                guard case let .identifier(name) = tokens[index],
+                      !tokens[index].isLiteralIdentifier, name != "_", !name.hasPrefix("$"),
+                      last(.nonSpaceOrCommentOrLinebreak, before: index)?.isOperator(".") != true,
+                      !isLabel(at: index)
+                else { continue }
+                names.insert(tokens[index].unescaped())
+            }
+            return names
+        }
+
+        let closureNames = bareNames(in: bodyStart ..< closureEnd).subtracting(argumentNames)
+        guard !closureNames.isEmpty else { return false }
+        return !closureNames.isDisjoint(with: bareNames(in: callIndex + 1 ..< callEnd))
+    }
+
+    /// The first parameter of the standard `reduce(into:_:)` closure is `inout`.
+    func closureCapturesReduceIntoAccumulator(at start: Int, endingAt end: Int) -> Bool {
+        let arguments = parseClosureArguments(at: start)
+        var shadowedNames = closureLocalNames(arguments)
+        var accumulators = Set<String>()
+        var scope = start
+        while let enclosingScope = startOfScope(at: scope) {
+            scope = enclosingScope
+            guard tokens[scope] == .startOfScope("{"),
+                  let enclosingArguments = parseClosureArguments(at: scope),
+                  enclosingArguments.inKeywordIndex < start
+            else { continue }
+
+            // An implicit `$0` in the map body belongs to the map, and an accumulator copied in
+            // the map's capture list is evaluated before entering the escaping closure.
+            if let argument = enclosingArguments.argumentIndices.first,
+               tokens[argument].string != "_",
+               !shadowedNames.contains(tokens[argument].unescaped()),
+               isReduceIntoClosure(at: scope),
+               closureParameterCanBeInout(at: argument)
+            {
+                accumulators.insert(tokens[argument].unescaped())
+            }
+            shadowedNames.formUnion(closureLocalNames(enclosingArguments))
+        }
+
+        guard !accumulators.isEmpty else { return false }
+        var unusedNames = Array(accumulators)
+        var associatedData = unusedNames
+        let bodyStart = (arguments?.inKeywordIndex ?? start) + 1
+        removeUsed(from: &unusedNames, with: &associatedData,
+                   respectingClosureParameterShadowing: true, in: bodyStart ..< end)
+        return unusedNames.count < accumulators.count
+    }
+
+    func closureLocalNames(_ arguments: ClosureArguments?) -> Set<String> {
+        var names = Set((arguments?.argumentIndices ?? []).map { tokens[$0].unescaped() })
+        if let captures = arguments?.captureListRange {
+            names.formUnion(parseClosureCaptures(in: captures).map(\.name))
+        }
+        return names
+    }
+
+    func closureParameterCanBeInout(at argument: Int) -> Bool {
+        guard let colon = index(of: .nonSpaceOrCommentOrLinebreak, after: argument),
+              tokens[colon] == .delimiter(":"),
+              let typeStart = index(of: .nonSpaceOrCommentOrLinebreak, after: colon),
+              let type = parseType(at: typeStart)
+        else { return true }
+        return type.tokens.contains(.keyword("inout"))
+    }
+
+    func isReduceIntoClosure(at start: Int) -> Bool {
+        guard let preceding = index(of: .nonSpaceOrCommentOrLinebreak, before: start),
+              let end = endOfScope(at: start)
+        else { return false }
+
+        let argumentIndex: Int
+        switch tokens[preceding] {
+        case .endOfScope(")"):
+            argumentIndex = preceding
+        case .startOfScope("("), .delimiter(","), .operator(_, .infix), .operator(_, .prefix),
+             .keyword("try"), .keyword("await"):
+            argumentIndex = start
+        default:
+            // A trailing closure attached directly to another callee cannot be the reducer.
+            return false
+        }
+
+        var enclosingScope = startOfScope(at: argumentIndex)
+        while let call = enclosingScope, tokens[call] == .startOfScope("(") {
+            if let reducer = reduceIntoArgument(at: call) {
+                return reducer.contains(start) && reducer.contains(end)
+            }
+
+            // Grouping and operators preserve the context of the reducer argument. A callback
+            // passed to a nested call gets its parameter types from that call.
+            guard scopeType(at: call) != .functionCall else { return false }
+            enclosingScope = startOfScope(at: call)
+        }
+        return false
+    }
+
+    func reduceIntoArgument(at call: Int) -> ClosedRange<Int>? {
+        guard let callee = index(of: .nonSpaceOrCommentOrLinebreak, before: call) else { return nil }
+
+        // Overloads with the same signature are treated as possible reducers. The standard
+        // method can be called with an implicit receiver or via its compound-name reference.
+        let isCompoundReference = isReduceIntoReference(endingAt: callee)
+        guard isCompoundReference || (tokens[callee].isIdentifier && tokens[callee].unescaped() == "reduce")
+        else { return nil }
+
+        let arguments = parseFunctionCallArguments(startOfScope: call)
+        guard arguments.count == 2, arguments[1].label == nil else { return nil }
+        let initialLabel = arguments[0].labelIndex.map { tokens[$0].unescaped() }
+        guard initialLabel == (isCompoundReference ? nil : "into") else { return nil }
+        return arguments[1].valueRange
+    }
+
+    func isReduceIntoReference(endingAt index: Int) -> Bool {
+        var end = index
+        while tokens[end] == .endOfScope(")"),
+              let open = startOfScope(at: end), tokens[open] == .startOfScope("(")
+        {
+            if let method = parseFunctionIdentifier(beforeStartOfScope: open) {
+                guard tokens[method].unescaped() == "reduce",
+                      let labels = parseFunctionReferenceLabels(at: open),
+                      labels.count == 2, let first = labels[0], labels[1] == nil
+                else { return false }
+                return Token.identifier(first).unescaped() == "into"
+            }
+            // Look through parentheses grouping the function reference before its invocation.
+            guard scopeType(at: open) != .functionCall,
+                  let previous = self.index(of: .nonSpaceOrCommentOrLinebreak, before: end),
+                  previous > open
+            else { return false }
+            end = previous
+        }
+        return false
+    }
+
+    /// Whether the receiver of the member call at `dotIndex` may not be a `Sequence`: Combine's
+    /// `Sequence.publisher`, or a name declared in this file with an explicit type other than an array,
+    /// dictionary or set. Any other receiver's type can't be determined from the tokens.
+    func memberCallReceiverIsPublisherOrNonCollection(
+        endingAt dotIndex: Int,
+        bindings: [String: [ExplicitBindingType]]
+    ) -> Bool {
+        guard let receiver = index(of: .nonSpaceOrCommentOrLinebreak, before: dotIndex),
+              case let .identifier(name) = tokens[receiver]
+        else { return false }
+        if last(.nonSpaceOrCommentOrLinebreak, before: receiver)?.isOperator(".") == true {
+            return name == "publisher"
+        }
+        guard let types = bindings[name], types.count == 1,
+              let binding = types.first, !binding.type.isEmpty,
+              binding.scope?.range.contains(receiver) != false,
+              let type = Formatter(tokenize(binding.type)).parseType(at: 0)
+        else { return false }
+        return !type.isArray && !type.isDictionary && !type.isSet
+    }
+
+    /// Whether the token at `index` is part of an awaited expression: the operand of an `await`, or
+    /// the initializer of an `async let`, which is awaited implicitly.
+    func isAwaited(at index: Int) -> Bool {
+        if let awaitIndex = self.index(of: .keyword("await"), before: index),
+           parseExpressionRange(startingAt: awaitIndex)?.contains(index) == true
+        {
+            return true
+        }
+        if let letIndex = self.index(of: .keyword("let"), before: index),
+           last(.nonSpaceOrCommentOrLinebreak, before: letIndex) == .identifier("async"),
+           parsePropertyDeclaration(atIntroducerIndex: letIndex)?.value?.expressionRange.contains(index) == true
+        {
+            return true
+        }
+        // Look outward through the parentheses, brackets and string interpolations that `hoistAwait`
+        // moves an `await` out of, but not through braces: an `await` doesn't cover a closure body.
+        guard let scope = startOfScope(at: index),
+              [.startOfScope("("), .startOfScope("[")].contains(tokens[scope]) || tokens[scope].isStringDelimiter
+        else { return false }
+        return isAwaited(at: scope)
+    }
+
     /// Whether a closure at `index` may refer to members of `self` implicitly even once it is
     /// escaping, which is decided by what `self` is at that point.
     ///

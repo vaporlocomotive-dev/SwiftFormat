@@ -20,7 +20,10 @@ public extension FormatRule {
             if let typeDecl = declaration.asTypeDeclaration,
                typeDecl.keyword != "extension", typeDecl.keyword != "protocol",
                let typeName = declaration.fullyQualifiedName,
-               declaration.visibility() == .internal || declaration.visibility() == nil
+               declaration.visibility() == .internal || declaration.visibility() == nil,
+               // `public` members of `@usableFromInline` types can be used from inlinable code,
+               // and are required to satisfy protocol requirements, so they aren't redundant.
+               !declaration.hasModifier("@usableFromInline")
             {
                 // Inside public or package extensions, types with no access control modifier
                 // inherit the extension's access level. This case is handled by the extensionAccessControl rule.
@@ -57,16 +60,23 @@ public extension FormatRule {
             switch parentType.keyword {
             case "extension":
                 // Inside an extension where the extended type is internal, any `public` modifier has no effect.
-                // We can only handle this case if the extension and type are defined in the same file.
-                if let extendedTypeName = parentType.name,
-                   internalTypes.contains(extendedTypeName)
-                {
-                    declaration.removeVisibility(.public)
+                if let extendedTypeName = parentType.name {
+                    let projectTypeIsInternal = formatter.currentFileURL.map { fileURL in
+                        formatter.projectIndex(requiring: [.declarations])?.isInternalType(
+                            named: extendedTypeName,
+                            from: fileURL
+                        ) == true
+                    } ?? false
+                    if internalTypes.contains(extendedTypeName) || projectTypeIsInternal {
+                        declaration.removeVisibility(.public)
+                    }
                 }
 
             // Inside an internal or private type, any `public` modifier has no effect
             default:
-                if (parentType.visibility() ?? .internal) <= .internal {
+                if (parentType.visibility() ?? .internal) <= .internal,
+                   !parentType.hasModifier("@usableFromInline")
+                {
                     declaration.removeVisibility(.public)
                 }
             }

@@ -10,8 +10,13 @@ import Foundation
 
 public extension FormatRule {
     static let preferKeyPath = FormatRule(
-        help: "Convert trivial `map { $0.foo }` closures to keyPath-based syntax."
+        help: "Convert trivial `map { $0.foo }` closures to keyPath-based syntax.",
+        orderAfter: [.redundantCompactMap]
     ) { formatter in
+        let bindings = formatter.tokens.contains(where: {
+            $0 == .identifier("compactMap") || $0 == .identifier("flatMap")
+        }) ? formatter.explicitBindingTypes() : [:]
+        var project: ProjectIndex?
         formatter.forEach(.startOfScope("{")) { i, _ in
             guard formatter.options.swiftVersion >= "5.2",
                   var prevIndex = formatter.index(of: .nonSpaceOrLinebreak, before: i)
@@ -68,6 +73,41 @@ public extension FormatRule {
                 }
                 replacementTokens = [.operator("\\", .prefix)] + tokens
             }
+            if ["compactMap", "flatMap"].contains(name) {
+                let functionIndex = parenthesized
+                    ? formatter.index(of: .nonSpaceOrLinebreak, before: prevIndex) : prevIndex
+                guard let functionIndex,
+                      let dot = formatter.index(of: .nonSpaceOrCommentOrLinebreak, before: functionIndex),
+                      formatter.tokens[dot].isOperator("."),
+                      let receiver = formatter.index(of: .nonSpaceOrCommentOrLinebreak, before: dot),
+                      formatter.tokens[receiver].isIdentifier,
+                      formatter.last(.nonSpaceOrCommentOrLinebreak, before: receiver)?.isOperator(".") != true,
+                      let types = bindings[formatter.tokens[receiver].string],
+                      types.count == 1,
+                      let receiverType = types.first, !receiverType.type.isEmpty,
+                      receiverType.scope?.range.contains(receiver) != false
+                else { return }
+                let fileURL = formatter.currentFileURL ?? URL(fileURLWithPath: "/SwiftFormat/Input.swift")
+                if project == nil {
+                    project = formatter.projectIndex(requiring: [.declarations])
+                    if project?.files[fileURL.standardizedFileURL.path]?.moduleIdentifiers.isEmpty != false {
+                        project = ProjectIndex(files: [
+                            fileURL.standardizedFileURL.path: makeSourceFileIndex(
+                                from: sourceCode(for: formatter.tokens),
+                                moduleIdentifiers: ["SwiftFormat.CurrentFile"],
+                                includeFunctionReferences: false,
+                                includeSymbolReferences: false
+                            ),
+                        ])
+                    }
+                }
+                guard let project,
+                      formatter.keyPathResultIsCompatible(
+                          in: nextIndex ... lastIndex, receiverType: receiverType.type,
+                          method: name, project: project, fileURL: fileURL
+                      )
+                else { return }
+            }
             if let label {
                 replacementTokens = [.identifier(label), .delimiter(":"), .space(" ")] + replacementTokens
             }
@@ -85,6 +125,10 @@ public extension FormatRule {
         - let barArray = fooArray.compactMap { $0.optionalBar }
         + let barArray = fooArray.compactMap(\\.optionalBar)
         ```
+
+        Closures for `compactMap` and `flatMap` are converted only when the return type
+        can be determined. This uses the project index when available, otherwise it is
+        limited to declarations in the current file.
         """
     }
 }
@@ -105,5 +149,46 @@ extension Formatter {
             index = scope
         }
         return false
+    }
+
+    func keyPathResultIsCompatible(
+        in range: ClosedRange<Int>,
+        receiverType: String,
+        method: String,
+        project: ProjectIndex,
+        fileURL: URL
+    ) -> Bool {
+        let receiver = Formatter(tokenize(receiverType))
+        guard let type = receiver.parseType(at: 0) else { return false }
+        let isOptionalReceiver = type.isOptionalType
+        let element: String
+        if isOptionalReceiver {
+            element = type.tokens.dropLast().string
+        } else if type.isArray,
+                  let start = receiver.index(of: .nonSpaceOrCommentOrLinebreak, after: type.range.lowerBound),
+                  let elementType = receiver.parseType(at: start)
+        {
+            element = elementType.string
+        } else {
+            return false
+        }
+        let properties = project.propertyDeclarations(visibleFrom: fileURL)
+        var resultType = element
+        for token in tokens[range].dropFirst() where token.isIdentifier {
+            let matches = properties.filter {
+                !$0.isStatic && $0.declaringType == resultType && $0.name == token.string
+            }
+            guard matches.count == 1, let propertyType = matches.first?.type else { return false }
+            resultType = propertyType
+        }
+        let result = Formatter(tokenize(resultType))
+        guard let resultType = result.parseType(at: 0) else { return false }
+        // Optional promotion performed for closures is not available to key paths.
+        // Sequence.flatMap also accepts non-optional sequences, unlike Optional.flatMap.
+        if resultType.isOptionalType {
+            return true
+        }
+        return method == "flatMap" && !isOptionalReceiver &&
+            (resultType.isArray || resultType.isDictionary)
     }
 }

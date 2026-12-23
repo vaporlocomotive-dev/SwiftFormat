@@ -80,6 +80,23 @@ final class NoGuardInTestsTests: XCTestCase {
         testFormatting(for: input, rule: .noGuardInTests, exclude: [.testSuiteAccessControl, .validateTestCases])
     }
 
+    func testPreserveGuardWithCleanupAfterXCTFail() {
+        let input = """
+        import XCTest
+
+        class TestCase: XCTestCase {
+            func testLoading() {
+                guard let value = optionalValue else {
+                    XCTFail("Missing value")
+                    resetCache()
+                    return
+                }
+            }
+        }
+        """
+        testFormatting(for: input, rule: .noGuardInTests)
+    }
+
     func testDoesNotReplaceGuardWithDifferentElseBlock() {
         let input = """
         import XCTest
@@ -262,7 +279,7 @@ final class NoGuardInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noGuardInTests, exclude: [.blankLinesAfterGuardStatements])
+        testFormatting(for: input, output, rule: .noGuardInTests)
     }
 
     func testPreserveFailMessage() {
@@ -292,7 +309,7 @@ final class NoGuardInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noGuardInTests, options: FormatOptions(booleanGuardsInTests: .convert), exclude: [.blankLinesAfterGuardStatements])
+        testFormatting(for: input, output, rule: .noGuardInTests, options: FormatOptions(booleanGuardsInTests: .convert))
     }
 
     func testPreserveFailMessageWithInterpolations() {
@@ -317,7 +334,7 @@ final class NoGuardInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noGuardInTests, options: FormatOptions(booleanGuardsInTests: .convert), exclude: [.blankLinesAfterGuardStatements])
+        testFormatting(for: input, output, rule: .noGuardInTests, options: FormatOptions(booleanGuardsInTests: .convert))
     }
 
     func testNoMangleNontrivialGuardBody() {
@@ -334,7 +351,7 @@ final class NoGuardInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, rule: .noGuardInTests, exclude: [.blankLinesAfterGuardStatements])
+        testFormatting(for: input, rule: .noGuardInTests)
     }
 
     func testReplaceGuardWithMultipleConditionsXCTest() {
@@ -504,7 +521,7 @@ final class NoGuardInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noGuardInTests, exclude: [.wrapMultilineStatementBraces, .elseOnSameLine, .blankLinesAfterGuardStatements, .wrapArguments])
+        testFormatting(for: input, output, rule: .noGuardInTests, exclude: [.blankLinesAfterGuardStatements])
     }
 
     func testHandlesTenConditions() {
@@ -549,7 +566,7 @@ final class NoGuardInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noGuardInTests, exclude: [.blankLinesAfterGuardStatements, .acronyms])
+        testFormatting(for: input, output, rule: .noGuardInTests, exclude: [.blankLinesAfterGuardStatements])
     }
 
     func testHandlesMixedComplexConditions() {
@@ -594,7 +611,7 @@ final class NoGuardInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noGuardInTests, options: FormatOptions(booleanGuardsInTests: .convert), exclude: [.wrapMultilineStatementBraces, .elseOnSameLine, .blankLinesAfterGuardStatements, .wrapArguments])
+        testFormatting(for: input, output, rule: .noGuardInTests, options: FormatOptions(booleanGuardsInTests: .convert))
     }
 
     // MARK: - Swift Testing tests
@@ -640,6 +657,24 @@ final class NoGuardInTestsTests: XCTestCase {
         }
         """
         testFormatting(for: input, rule: .noGuardInTests, exclude: [.testSuiteAccessControl, .validateTestCases])
+    }
+
+    func testPreserveGuardWithCleanupAfterIssueRecord() {
+        let input = """
+        import Testing
+
+        struct SomeTests {
+            @Test
+            func loading() {
+                guard let value = optionalValue else {
+                    Issue.record("Missing value")
+                    resetCache()
+                    return
+                }
+            }
+        }
+        """
+        testFormatting(for: input, rule: .noGuardInTests)
     }
 
     func testDoesNotReplaceGuardWithDifferentElseBlockSwiftTesting() {
@@ -700,7 +735,7 @@ final class NoGuardInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noGuardInTests, exclude: [.elseOnSameLine])
+        testFormatting(for: input, output, rule: .noGuardInTests)
     }
 
     func testSwiftTestingPreservesExistingThrows() {
@@ -726,7 +761,7 @@ final class NoGuardInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noGuardInTests, exclude: [.elseOnSameLine])
+        testFormatting(for: input, output, rule: .noGuardInTests)
     }
 
     func testSwiftTestingAsyncFunction() {
@@ -784,7 +819,7 @@ final class NoGuardInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noGuardInTests, exclude: [.blankLinesAfterGuardStatements])
+        testFormatting(for: input, output, rule: .noGuardInTests)
     }
 
     func testReplaceGuardWithMultipleConditionsSwiftTesting() {
@@ -1174,7 +1209,7 @@ final class NoGuardInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noGuardInTests, options: FormatOptions(booleanGuardsInTests: .convert), exclude: [.blankLinesAfterGuardStatements, .unusedArguments])
+        testFormatting(for: input, output, rule: .noGuardInTests, options: FormatOptions(booleanGuardsInTests: .convert), exclude: [.blankLinesAfterGuardStatements])
     }
 
     func testConvertsBooleanConditionsToRequire() {
@@ -1253,7 +1288,7 @@ final class NoGuardInTestsTests: XCTestCase {
         }
         """
         let options = FormatOptions(booleanGuardsInTests: .preserve)
-        testFormatting(for: input, rule: .noGuardInTests, options: options, exclude: [.blankLinesAfterGuardStatements])
+        testFormatting(for: input, rule: .noGuardInTests, options: options)
     }
 
     func testPreservesBooleanGuardWithOptionDisabledSwiftTesting() {
@@ -1272,7 +1307,7 @@ final class NoGuardInTestsTests: XCTestCase {
         }
         """
         let options = FormatOptions(booleanGuardsInTests: .preserve)
-        testFormatting(for: input, rule: .noGuardInTests, options: options, exclude: [.blankLinesAfterGuardStatements])
+        testFormatting(for: input, rule: .noGuardInTests, options: options)
     }
 
     func testPreservesGuardWithMixedConditionsWithOptionDisabled() {
@@ -1291,7 +1326,7 @@ final class NoGuardInTestsTests: XCTestCase {
         }
         """
         let options = FormatOptions(booleanGuardsInTests: .preserve)
-        testFormatting(for: input, rule: .noGuardInTests, options: options, exclude: [.blankLinesAfterGuardStatements, .unusedArguments, .elseOnSameLine, .wrapMultilineStatementBraces])
+        testFormatting(for: input, rule: .noGuardInTests, options: options, exclude: [.blankLinesAfterGuardStatements, .wrapMultilineStatementBraces])
     }
 
     func testStillConvertsOptionalBindingGuardWithOptionDisabled() {
@@ -1319,7 +1354,7 @@ final class NoGuardInTestsTests: XCTestCase {
         }
         """
         let options = FormatOptions(booleanGuardsInTests: .preserve)
-        testFormatting(for: input, output, rule: .noGuardInTests, options: options, exclude: [.blankLinesAfterGuardStatements, .unusedArguments])
+        testFormatting(for: input, output, rule: .noGuardInTests, options: options, exclude: [.blankLinesAfterGuardStatements])
     }
 
     func testStillConvertsTrailingIfWithOptionDisabled() {
@@ -1364,7 +1399,7 @@ final class NoGuardInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, rule: .noGuardInTests, exclude: [.blankLinesAfterGuardStatements, .elseOnSameLine, .wrapMultilineStatementBraces])
+        testFormatting(for: input, rule: .noGuardInTests, exclude: [.blankLinesAfterGuardStatements, .wrapMultilineStatementBraces])
     }
 
     func testPreservesGuardWithAnyShadowing() {
@@ -1385,7 +1420,7 @@ final class NoGuardInTestsTests: XCTestCase {
         }
         """
         // Since bar is shadowed, we preserve the entire guard
-        testFormatting(for: input, rule: .noGuardInTests, exclude: [.blankLinesAfterGuardStatements, .elseOnSameLine, .wrapMultilineStatementBraces])
+        testFormatting(for: input, rule: .noGuardInTests, exclude: [.blankLinesAfterGuardStatements, .wrapMultilineStatementBraces])
     }
 
     func testPreservesGuardWithMixedCasePattern() {
@@ -1403,7 +1438,7 @@ final class NoGuardInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, rule: .noGuardInTests, exclude: [.blankLinesAfterGuardStatements, .hoistPatternLet, .elseOnSameLine, .wrapMultilineStatementBraces])
+        testFormatting(for: input, rule: .noGuardInTests, exclude: [.blankLinesAfterGuardStatements, .hoistPatternLet, .wrapMultilineStatementBraces])
     }
 
     // MARK: - Await tests
@@ -1457,7 +1492,7 @@ final class NoGuardInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, rule: .noGuardInTests, exclude: [.blankLinesAfterGuardStatements, .elseOnSameLine, .wrapMultilineStatementBraces])
+        testFormatting(for: input, rule: .noGuardInTests, exclude: [.blankLinesAfterGuardStatements, .wrapMultilineStatementBraces])
     }
 
     func testPreservesGuardWithAvailableCondition() {
@@ -1466,7 +1501,7 @@ final class NoGuardInTestsTests: XCTestCase {
 
         class TestCase: XCTestCase {
             func test_something() {
-                guard #available(iOS 26.0, *) else {
+                guard #available(iOS 26, *) else {
                     XCTFail()
                     return
                 }
@@ -1483,7 +1518,7 @@ final class NoGuardInTestsTests: XCTestCase {
         struct SomeTests {
             @Test
             func something() {
-                guard #available(iOS 26.0, *) else {
+                guard #available(iOS 26, *) else {
                     return
                 }
             }
@@ -1498,7 +1533,7 @@ final class NoGuardInTestsTests: XCTestCase {
 
         class TestCase: XCTestCase {
             func test_something() {
-                guard #unavailable(iOS 26.0) else {
+                guard #unavailable(iOS 26) else {
                     XCTFail()
                     return
                 }
@@ -1514,7 +1549,7 @@ final class NoGuardInTestsTests: XCTestCase {
 
         class TestCase: XCTestCase {
             func test_something() {
-                guard #available(iOS 26.0, *),
+                guard #available(iOS 26, *),
                       let value = optionalValue else {
                     XCTFail()
                     return
@@ -1523,7 +1558,7 @@ final class NoGuardInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, rule: .noGuardInTests, exclude: [.blankLinesAfterGuardStatements, .elseOnSameLine, .wrapMultilineStatementBraces])
+        testFormatting(for: input, rule: .noGuardInTests, exclude: [.blankLinesAfterGuardStatements, .wrapMultilineStatementBraces])
     }
 
     // MARK: - No import tests

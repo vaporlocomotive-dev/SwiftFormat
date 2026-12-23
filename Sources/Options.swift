@@ -31,6 +31,23 @@
 
 import Foundation
 
+/// The widest visibility a rule may modify. Private and fileprivate declarations share file scope.
+public enum VisibilityThreshold: String, CaseIterable {
+    case `public`
+    case package
+    case `internal`
+    case file
+
+    func includes(_ visibility: Visibility) -> Bool {
+        switch self {
+        case .public: return visibility <= .public
+        case .package: return visibility <= .package
+        case .internal: return visibility <= .internal
+        case .file: return visibility <= .fileprivate
+        }
+    }
+}
+
 public enum UnknownOptionsMode: String, CaseIterable {
     case error
     case warn
@@ -154,6 +171,22 @@ public enum WrapWhereClause: String, CaseIterable {
     case never
 }
 
+/// Whether constructor type names should be written explicitly.
+public enum InitTypes: String, CaseIterable {
+    /// Keep constructor type names explicit.
+    case always
+    /// Use .init when the enclosing declaration explicitly supplies the type.
+    case auto
+    /// Also use .init with resolved assignment targets and parameter types.
+    case inferred
+}
+
+/// Whether annotations are moved even when the type only appears once.
+public enum PropertyTypesMode: String, CaseIterable {
+    case always
+    case redundantOnly = "redundant-only"
+}
+
 /// Argument type for whether explicit or inferred properties are preferred
 public enum PropertyTypes: String, CaseIterable {
     /// Preserves the type as a part of the property definition:
@@ -247,6 +280,14 @@ public enum ContentBuilderMode: String, CaseIterable {
     case implicit
     /// Add an explicit result builder attribute to declarations that return SwiftUI content
     case explicit
+}
+
+/// Which assignments the `alignAssignments` rule aligns with each other
+public enum AlignAssignmentsMode: String, CaseIterable {
+    /// Align assignments in the same scope that aren't separated by a blank line
+    case consecutive
+    /// Align all assignments in the same scope
+    case scope
 }
 
 /// Whether to insert, remove, or preserve spaces around operators
@@ -542,6 +583,12 @@ public enum SelfMode: String, CaseIterable {
     case insert
     case remove
     case initOnly = "init-only"
+}
+
+/// When to add an explicit capture of self to a closure
+public enum ExplicitSelfCaptureMode: String, CaseIterable {
+    case always
+    case multipleOnly = "multiple-only"
 }
 
 /// Optionals mode
@@ -964,9 +1011,11 @@ public struct FormatOptions: CustomStringConvertible {
     public var elsePosition: ElsePosition
     public var guardElsePosition: GuardElsePosition
     public var explicitSelf: SelfMode
+    public var explicitSelfCapture: ExplicitSelfCaptureMode
     public var selfRequired: Set<String>
     public var throwCapturing: Set<String>
     public var asyncCapturing: Set<String>
+    public var preserveSwiftUIPropertyWrapperAccessControl: Set<String>
     public var experimentalRules: Bool
     public var importGrouping: [ImportGrouping]
     public var hoistImports: Bool
@@ -1020,14 +1069,19 @@ public struct FormatOptions: CustomStringConvertible {
     public var swiftUIPropertiesSortMode: SwiftUIPropertiesSortMode
     public var yodaSwap: YodaMode
     public var extensionACLPlacement: ExtensionACLPlacement
+    public var initTypes: InitTypes
+    public var initTypeMinLength: Int
+    public var propertyTypesMode: PropertyTypesMode
     public var propertyTypes: PropertyTypes
     public var preservedPropertyTypes: Set<String>
     public var inferredTypesInConditionalExpressions: Bool
     public var emptyBracesSpacing: EmptyBracesSpacing
     public var acronyms: Set<String>
     public var preserveAcronyms: Set<String>
-    public var acronymVisibility: Visibility
-    public var typoVisibility: Visibility
+    public var acronymVisibility: VisibilityThreshold
+    public var typoVisibility: VisibilityThreshold
+    public var overloadVisibility: VisibilityThreshold
+    public var unusedVisibility: VisibilityThreshold
     public var typos: [String: String]
     public var ignoredTypos: Set<String>
     public var preferUSSpelling: Bool
@@ -1046,8 +1100,10 @@ public struct FormatOptions: CustomStringConvertible {
     public var forWhere: ForWhereMode
     public var docComments: DocCommentMode
     public var excludedDeclarationTypes: Set<String>
+    public var reflowComments: Set<String>
     public var conditionalAssignmentOnlyAfterNewProperties: Bool
     public var typeDelimiterSpacing: DelimiterSpacing
+    public var exhaustiveOnly: Bool
     public var initCoderNil: Bool
     public var dateFormat: DateFormat
     public var timeZone: FormatTimeZone
@@ -1069,10 +1125,12 @@ public struct FormatOptions: CustomStringConvertible {
     public var testCaseAccessControl: Visibility
     public var guardLikeIfStatements: Bool
     public var booleanGuardsInTests: BooleanGuardsInTests
+    public var literalForceUnwraps: Set<String>
     public var redundantOptionalBinding: RedundantOptionalBindingMode
     public var singleLineTernary: SingleLineTernary
     public var contentBuilder: ContentBuilderMode
     public var preferContentBuilder: Bool
+    public var alignAssignments: AlignAssignmentsMode
 
     /// Deprecated
     public var indentComments: Bool
@@ -1140,18 +1198,27 @@ public struct FormatOptions: CustomStringConvertible {
                 elsePosition: ElsePosition = .sameLine,
                 guardElsePosition: GuardElsePosition = .auto,
                 explicitSelf: SelfMode = .remove,
+                explicitSelfCapture: ExplicitSelfCaptureMode = .multipleOnly,
                 selfRequired: Set<String> = [
-                    "notice", "info", "debug", "error", "warning",
-                    "fault", "log", "trace", "critical",
+                    "expect", // Autoclosure arguments in the Nimble framework
+                    "os_log", // String interpolation inside os_log
+                    "notice", "info", "debug", "error", "warning", "fault", "log", "trace", "critical",
                 ],
-                throwCapturing: Set<String> = [],
+                throwCapturing: Set<String> = ["expect", "XCTUnwrap"],
                 asyncCapturing: Set<String> = [],
+                preserveSwiftUIPropertyWrapperAccessControl: Set<String> = [
+                    "@AccessibilityFocusState.Binding",
+                    "@Bindable",
+                    "@Binding",
+                    "@FocusState.Binding",
+                    "@ObservedObject",
+                ],
                 experimentalRules: Bool = false,
                 importGrouping: [ImportGrouping] = [.accessControl, .alpha],
                 hoistImports: Bool = true,
-                trailingClosures: Set<String> = [],
+                trailingClosures: Set<String> = ["async", "asyncAfter", "sync", "autoreleasepool"],
                 wrapClosureBodies: Set<String> = ["Task", "Task.detached"],
-                neverTrailing: Set<String> = [],
+                neverTrailing: Set<String> = ["performBatchUpdates", "expect"],
                 xcodeIndentation: Bool = false,
                 tabWidth: Int = 0,
                 maxWidth: Int = 0,
@@ -1199,14 +1266,19 @@ public struct FormatOptions: CustomStringConvertible {
                 swiftUIPropertiesSortMode: SwiftUIPropertiesSortMode = .none,
                 yodaSwap: YodaMode = .always,
                 extensionACLPlacement: ExtensionACLPlacement = .onExtension,
+                initTypes: InitTypes = .auto,
+                initTypeMinLength: Int = 5,
+                propertyTypesMode: PropertyTypesMode = .always,
                 propertyTypes: PropertyTypes = .inferLocalsOnly,
                 preservedPropertyTypes: Set<String> = ["Package"],
                 inferredTypesInConditionalExpressions: Bool = false,
                 emptyBracesSpacing: EmptyBracesSpacing = .noSpace,
                 acronyms: Set<String> = ["ID", "URL", "UUID"],
                 preserveAcronyms: Set<String> = [],
-                acronymVisibility: Visibility = .internal,
-                typoVisibility: Visibility = .fileprivate,
+                acronymVisibility: VisibilityThreshold = .internal,
+                typoVisibility: VisibilityThreshold = .file,
+                overloadVisibility: VisibilityThreshold = .internal,
+                unusedVisibility: VisibilityThreshold = .file,
                 typos: [String: String] = [:],
                 ignoredTypos: Set<String> = [],
                 preferUSSpelling: Bool = false,
@@ -1225,14 +1297,23 @@ public struct FormatOptions: CustomStringConvertible {
                 forWhere: ForWhereMode = .always,
                 docComments: DocCommentMode = .beforeDeclarations,
                 excludedDeclarationTypes: Set<String> = [],
+                reflowComments: Set<String> = ["line", "block", "doc"],
                 conditionalAssignmentOnlyAfterNewProperties: Bool = true,
                 typeDelimiterSpacing: DelimiterSpacing = .spaceAfter,
+                exhaustiveOnly: Bool = true,
                 initCoderNil: Bool = false,
                 dateFormat: DateFormat = .system,
                 timeZone: FormatTimeZone = .system,
                 nilInit: NilInitType = .remove,
                 preservedPrivateDeclarations: Set<String> = [],
-                additionalXCTestSymbols: Set<String> = [],
+                additionalXCTestSymbols: Set<String> = [
+                    // https://developer.apple.com/documentation/xctest/xctestcase
+                    "expectation", "wait", "measure", "measureMetrics", "addTeardownBlock",
+                    "runsForEachTargetApplicationUIConfiguration", "continueAfterFailure", "executionTimeAllowance",
+                    "startMeasuring", "stopMeasuring", "defaultPerformanceMetrics", "defaultMetrics",
+                    "defaultMeasureOptions", "fulfillment", "addUIInterruptionMonitor",
+                    "keyValueObservingExpectation", "removeUIInterruptionMonitor",
+                ],
                 defaultTestSuiteAttributes: [String] = [],
                 equatableMacro: EquatableMacro = .none,
                 urlMacro: URLMacro = .none,
@@ -1248,10 +1329,12 @@ public struct FormatOptions: CustomStringConvertible {
                 testCaseAccessControl: Visibility = .internal,
                 guardLikeIfStatements: Bool = false,
                 booleanGuardsInTests: BooleanGuardsInTests = .preserveXCTest,
+                literalForceUnwraps: Set<String> = ["URL", "UnicodeScalar", "Unicode.Scalar"],
                 redundantOptionalBinding: RedundantOptionalBindingMode = .sameNameOnly,
                 singleLineTernary: SingleLineTernary = .convert,
                 contentBuilder: ContentBuilderMode = .implicit,
                 preferContentBuilder: Bool = false,
+                alignAssignments: AlignAssignmentsMode = .consecutive,
                 // Doesn't really belong here, but hard to put elsewhere
                 fragment: Bool = false,
                 ignoreConflictMarkers: Bool = false,
@@ -1304,9 +1387,11 @@ public struct FormatOptions: CustomStringConvertible {
         self.elsePosition = elsePosition
         self.guardElsePosition = guardElsePosition
         self.explicitSelf = explicitSelf
+        self.explicitSelfCapture = explicitSelfCapture
         self.selfRequired = selfRequired
         self.throwCapturing = throwCapturing
         self.asyncCapturing = asyncCapturing
+        self.preserveSwiftUIPropertyWrapperAccessControl = preserveSwiftUIPropertyWrapperAccessControl
         self.experimentalRules = experimentalRules
         self.importGrouping = importGrouping
         self.hoistImports = hoistImports
@@ -1360,6 +1445,9 @@ public struct FormatOptions: CustomStringConvertible {
         self.swiftUIPropertiesSortMode = swiftUIPropertiesSortMode
         self.yodaSwap = yodaSwap
         self.extensionACLPlacement = extensionACLPlacement
+        self.initTypes = initTypes
+        self.initTypeMinLength = initTypeMinLength
+        self.propertyTypesMode = propertyTypesMode
         self.propertyTypes = propertyTypes
         self.preservedPropertyTypes = preservedPropertyTypes
         self.inferredTypesInConditionalExpressions = inferredTypesInConditionalExpressions
@@ -1368,6 +1456,8 @@ public struct FormatOptions: CustomStringConvertible {
         self.preserveAcronyms = preserveAcronyms
         self.acronymVisibility = acronymVisibility
         self.typoVisibility = typoVisibility
+        self.overloadVisibility = overloadVisibility
+        self.unusedVisibility = unusedVisibility
         self.typos = typos
         self.ignoredTypos = ignoredTypos
         self.preferUSSpelling = preferUSSpelling
@@ -1386,8 +1476,10 @@ public struct FormatOptions: CustomStringConvertible {
         self.forWhere = forWhere
         self.docComments = docComments
         self.excludedDeclarationTypes = excludedDeclarationTypes
+        self.reflowComments = reflowComments
         self.conditionalAssignmentOnlyAfterNewProperties = conditionalAssignmentOnlyAfterNewProperties
         self.typeDelimiterSpacing = typeDelimiterSpacing
+        self.exhaustiveOnly = exhaustiveOnly
         self.initCoderNil = initCoderNil
         self.dateFormat = dateFormat
         self.timeZone = timeZone
@@ -1409,10 +1501,12 @@ public struct FormatOptions: CustomStringConvertible {
         self.testCaseAccessControl = testCaseAccessControl
         self.guardLikeIfStatements = guardLikeIfStatements
         self.booleanGuardsInTests = booleanGuardsInTests
+        self.literalForceUnwraps = literalForceUnwraps
         self.redundantOptionalBinding = redundantOptionalBinding
         self.singleLineTernary = singleLineTernary
         self.contentBuilder = contentBuilder
         self.preferContentBuilder = preferContentBuilder
+        self.alignAssignments = alignAssignments
         self.indentComments = indentComments
         self.fragment = fragment
         self.ignoreConflictMarkers = ignoreConflictMarkers
@@ -1540,6 +1634,8 @@ public struct Options {
     public var lint: Bool
     /// Arguments from `--filter`ed config file sections, in the order they should be applied
     public var filterOptions: [(filters: [ConfigFilter], options: [String: String])]
+    /// Whether the Swift version came from a package manifest rather than being specified
+    var swiftVersionIsInferred = false
 
     public static let `default` = Options(
         fileOptions: .default,

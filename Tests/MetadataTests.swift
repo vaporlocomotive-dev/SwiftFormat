@@ -268,6 +268,7 @@ final class MetadataTests: XCTestCase {
                     case .identifier("isInStringLiteralWithWrappingDisabled"):
                         referencedOptions.append(Descriptors.wrapStringInterpolation)
                     case .identifier("insertLinebreak"), .identifier("linebreakToken"),
+                         .identifier("insertBlankLineBeforeStatement"),
                          .identifier("insertResultBuilderAttribute"):
                         referencedOptions.append(Descriptors.linebreak)
                     case .identifier("wrapCollectionsAndArguments"):
@@ -280,15 +281,32 @@ final class MetadataTests: XCTestCase {
                             Descriptors.wrapEffects, Descriptors.wrapConditions, Descriptors.wrapTypealiases,
                             Descriptors.wrapGenericRequirements, Descriptors.wrapWhereClause,
                             Descriptors.wrapTernaryOperators, Descriptors.wrapStringInterpolation,
-                            Descriptors.allowPartialWrapping,
+                            Descriptors.allowPartialWrapping, Descriptors.noWrapOperators,
                         ]
-                    case .identifier("wrapStatementBody"):
+                    case .identifier("convertIfCaseToSwitch"):
+                        referencedOptions += [
+                            Descriptors.exhaustiveOnly, Descriptors.indent, Descriptors.indentCase,
+                            Descriptors.linebreak, Descriptors.wrapStringInterpolation,
+                        ]
+                    case .identifier("wrapStatementBody"), .identifier("wrapCaseBody"):
                         referencedOptions += [Descriptors.indent, Descriptors.linebreak]
+                    case .identifier("wrapMultilineBraceBody"):
+                        referencedOptions += [Descriptors.indent, Descriptors.indentCase,
+                                              Descriptors.linebreak, Descriptors.wrapStringInterpolation]
                     case .identifier("indexWhereLineShouldWrapInLine"), .identifier("indexWhereLineShouldWrap"):
                         referencedOptions += [
                             Descriptors.indent, Descriptors.tabWidth, Descriptors.assetLiteralWidth,
                             Descriptors.noWrapOperators,
                         ]
+                    case .identifier("formatImplicitMemberExpressions"):
+                        referencedOptions += [Descriptors.initTypes, Descriptors.initTypeMinLength]
+                    case .identifier("removeRedundantPropertyTypes"):
+                        referencedOptions += [Descriptors.propertyTypes, Descriptors.initTypes, Descriptors.initTypeMinLength]
+                    case .identifier("formatPropertyTypes"):
+                        referencedOptions += [Descriptors.propertyTypes, Descriptors.propertyTypesMode,
+                                              Descriptors.inferredTypesInConditionalExpressions, Descriptors.preservedPropertyTypes]
+                    case .identifier("shouldOmitTypeQualifier"):
+                        referencedOptions += [Descriptors.initTypes, Descriptors.initTypeMinLength]
                     case .identifier("removeSelf"):
                         referencedOptions += [
                             Descriptors.selfRequired,

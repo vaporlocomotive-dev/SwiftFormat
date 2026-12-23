@@ -66,6 +66,7 @@ extension Options {
             newOptions.formatOptions?.fileInfo = fileInfo
         }
         newOptions.configURLs = configURLs
+        newOptions.swiftVersionIsInferred = swiftVersionIsInferred && args["swift-version"] == nil
         self = newOptions
     }
 
@@ -1187,6 +1188,7 @@ let commandLineArguments = [
     "line-range",
     "output",
     "cache",
+    "project-index",
     "snapshot",
     "dry-run",
     "lint",

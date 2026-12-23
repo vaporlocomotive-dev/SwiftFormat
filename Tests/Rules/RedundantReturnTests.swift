@@ -294,7 +294,7 @@ final class RedundantReturnTests: XCTestCase {
         let output = """
         foo(with: { 5 })
         """
-        testFormatting(for: input, output, rule: .redundantReturn, exclude: [.trailingClosures])
+        testFormatting(for: input, output, rule: .redundantReturn)
     }
 
     func testRemoveRedundantReturnInClosureWithArgs() {
@@ -304,7 +304,7 @@ final class RedundantReturnTests: XCTestCase {
         let output = """
         foo(with: { foo in foo })
         """
-        testFormatting(for: input, output, rule: .redundantReturn, exclude: [.trailingClosures])
+        testFormatting(for: input, output, rule: .redundantReturn)
     }
 
     func testRemoveRedundantReturnInMap() {
@@ -404,7 +404,7 @@ final class RedundantReturnTests: XCTestCase {
         let input = """
         var foo: Int { return 5 }
         """
-        testFormatting(for: input, rule: .redundantReturn, exclude: [.wrapFunctionBodies, .wrapPropertyBodies])
+        testFormatting(for: input, rule: .redundantReturn, exclude: [.wrapPropertyBodies])
     }
 
     func testRemoveReturnInComputedVar() {
@@ -415,7 +415,7 @@ final class RedundantReturnTests: XCTestCase {
         var foo: Int { 5 }
         """
         let options = FormatOptions(swiftVersion: "5.1")
-        testFormatting(for: input, output, rule: .redundantReturn, options: options, exclude: [.wrapFunctionBodies, .wrapPropertyBodies])
+        testFormatting(for: input, output, rule: .redundantReturn, options: options, exclude: [.wrapPropertyBodies])
     }
 
     func testNoRemoveReturnInGet() {
@@ -472,14 +472,14 @@ final class RedundantReturnTests: XCTestCase {
         let output = """
         var foo = ({ 5 }())
         """
-        testFormatting(for: input, output, rule: .redundantReturn, exclude: [.redundantParens, .redundantClosure])
+        testFormatting(for: input, output, rule: .redundantReturn, exclude: [.redundantClosure])
     }
 
     func testNoRemoveReturnInFunction() {
         let input = """
         func foo() -> Int { return 5 }
         """
-        testFormatting(for: input, rule: .redundantReturn, exclude: [.wrapFunctionBodies, .wrapPropertyBodies])
+        testFormatting(for: input, rule: .redundantReturn, exclude: [.wrapFunctionBodies])
     }
 
     func testRemoveReturnInFunction() {
@@ -738,8 +738,7 @@ final class RedundantReturnTests: XCTestCase {
         let input = """
         if let foo = (bar as? String) { return foo }
         """
-        testFormatting(for: input, rule: .redundantReturn,
-                       exclude: [.redundantParens, .wrapConditionalBodies])
+        testFormatting(for: input, rule: .redundantReturn, exclude: [.wrapConditionalBodies])
     }
 
     func testRemoveReturnInTupleVarGetter() {
@@ -750,7 +749,7 @@ final class RedundantReturnTests: XCTestCase {
         var foo: (Int, Int) { (1, 2) }
         """
         let options = FormatOptions(swiftVersion: "5.1")
-        testFormatting(for: input, output, rule: .redundantReturn, options: options, exclude: [.wrapFunctionBodies, .wrapPropertyBodies])
+        testFormatting(for: input, output, rule: .redundantReturn, options: options, exclude: [.wrapPropertyBodies])
     }
 
     func testNoRemoveReturnInIfLetWithNoSpaceAfterParen() {
@@ -789,8 +788,7 @@ final class RedundantReturnTests: XCTestCase {
             bar
         }
         """
-        testFormatting(for: input, output, rule: .redundantReturn,
-                       exclude: [.indent])
+        testFormatting(for: input, output, rule: .redundantReturn)
     }
 
     func testRemoveRedundantReturnInFunctionWithWhereClause() {
@@ -822,7 +820,7 @@ final class RedundantReturnTests: XCTestCase {
         """
         let options = FormatOptions(swiftVersion: "5.1")
         testFormatting(for: input, output, rule: .redundantReturn,
-                       options: options, exclude: [.simplifyGenericConstraints])
+                       options: options)
     }
 
     func testNoRemoveReturnFollowedByMoreCode() {
@@ -1079,6 +1077,39 @@ final class RedundantReturnTests: XCTestCase {
         testFormatting(for: input, rule: .redundantReturn, options: options)
     }
 
+    func testDisabledReturnInNestedConditionalPreservesOtherBranches() {
+        let conditional = """
+        func value(_ flag: Bool) -> Int {
+            if flag {
+                #if DEBUG
+                    // swiftformat:disable:next redundantReturn
+                    return 1
+                #else
+                    return 2
+                #endif
+            } else {
+                return 3
+            }
+        }
+        """
+        let input = """
+        func first() -> Int {
+            return 0
+        }
+
+        \(conditional)
+        """
+        let output = """
+        func first() -> Int {
+            0
+        }
+
+        \(conditional)
+        """
+        testFormatting(for: input, [output], rules: [.redundantReturn, .conditionalAssignment],
+                       options: FormatOptions(swiftVersion: "5.9"))
+    }
+
     func testRedundantIfStatementReturnSwift5_8() {
         let input = """
         func foo(condition: Bool) -> String {
@@ -1129,8 +1160,19 @@ final class RedundantReturnTests: XCTestCase {
             return "baaz"
         }
         """
+        let allRulesOutput = """
+        func foo(condition: Bool) -> String {
+            if condition {
+                "foo"
+            } else if !condition {
+                "bar"
+            } else {
+                "baaz"
+            }
+        }
+        """
         let options = FormatOptions(swiftVersion: "5.9")
-        testFormatting(for: input, rule: .redundantReturn, options: options)
+        testFormatting(for: input, [input, allRulesOutput], rules: [.redundantReturn], options: options)
     }
 
     func testRedundantIfStatementReturnInFunction() {
@@ -1244,8 +1286,19 @@ final class RedundantReturnTests: XCTestCase {
             }
         }
         """
+        let allRulesOutput = """
+        func foo() -> String? {
+            if bar {
+                nil
+            } else if baz {
+                "baz"
+            } else {
+                "quux"
+            }
+        }
+        """
         let options = FormatOptions(swiftVersion: "5.9")
-        testFormatting(for: input, rule: .redundantReturn, options: options)
+        testFormatting(for: input, [input, allRulesOutput], rules: [.redundantReturn], options: options)
     }
 
     func testRedundantIfStatementReturnInRedundantClosure() {
@@ -1840,7 +1893,7 @@ final class RedundantReturnTests: XCTestCase {
         let input = """
         extension View {
             func foo() -> some View {
-                if #available(iOS 16.0, *) {
+                if #available(iOS 16, *) {
                     return self.scrollIndicators(.hidden)
                 } else {
                     return self
@@ -1848,7 +1901,7 @@ final class RedundantReturnTests: XCTestCase {
             }
 
             func bar() -> (some View) {
-                if #available(iOS 16.0, *) {
+                if #available(iOS 16, *) {
                     return self.scrollIndicators(.hidden)
                 } else {
                     return self

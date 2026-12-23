@@ -10,6 +10,235 @@ import XCTest
 @testable import SwiftFormat
 
 final class PropertyTypesTests: XCTestCase {
+    func testIndexedStaticPropertyAndFactoryReturnTypes() throws {
+        let declarations = """
+        enum Tools {
+            static var text: String { "hello" }
+            static func count() -> Int { 1 }
+        }
+        """
+        let input = """
+        let text = Tools.text
+        let count = Tools.count()
+        """
+        let output = """
+        let text: String = Tools.text
+        let count: Int = Tools.count()
+        """
+        try testPropertyTypeIndex(declarations: declarations, input: input, output: output, placement: .explicit)
+    }
+
+    func testIndexedOverloadsPreserveContextualAnnotations() throws {
+        let declarations = """
+        struct Value {
+            static func make() -> Value { Value() }
+            static func make() -> Int { 1 }
+            static var choice: Value { Value() }
+            static var choice: String { "value" }
+        }
+        """
+        let input = """
+        let named: Value = Value.make()
+        let shorthand: Value = .make()
+        let property: Value = .choice
+        """
+        try testPropertyTypeIndex(declarations: declarations, input: input, output: input, placement: .inferred)
+        let untyped = """
+        let value = Value.make()
+        """
+        try testPropertyTypeIndex(declarations: declarations, input: untyped, output: untyped, placement: .explicit)
+    }
+
+    func testIndexedImplicitlyUnwrappedResultsPreserveAnnotations() throws {
+        let declarations = """
+        struct Value {
+            init!() {}
+            static func make() -> Value! { Value() }
+            static var shared: Value! { Value() }
+        }
+        """
+        let input = """
+        let constructor: Value = Value()
+        let initializer: Value = .init()
+        let factory: Value = Value.make()
+        let shorthand: Value = .make()
+        let property: Value = .shared
+        """
+        try testPropertyTypeIndex(declarations: declarations, input: input, output: input, placement: .inferred)
+        let untyped = """
+        let value = Value()
+        let factory = Value.make()
+        """
+        try testPropertyTypeIndex(declarations: declarations, input: untyped, output: untyped, placement: .explicit)
+    }
+
+    func testIndexedFailableInitializerPreserved() throws {
+        let declarations = """
+        struct Value {
+            init?() { nil }
+        }
+        """
+        let input = """
+        let value = Value()
+        """
+        try testPropertyTypeIndex(declarations: declarations, input: input, output: input, placement: .explicit)
+    }
+
+    func testIndexedProtocolStaticMemberPreservesExistential() throws {
+        let declarations = """
+        protocol Style {}
+        struct CustomStyle: Style {}
+        extension Style where Self == CustomStyle {
+            static var custom: CustomStyle { CustomStyle() }
+        }
+        """
+        let input = """
+        let style: Style = .custom
+        """
+        try testPropertyTypeIndex(declarations: declarations, input: input, output: input, placement: .inferred)
+    }
+
+    func testIndexedUnambiguousStaticMembersAllowInference() throws {
+        let declarations = """
+        struct Value {
+            static var shared: Value { Value() }
+            static func make() -> Value { Value() }
+        }
+        """
+        let input = """
+        let named: Value = Value.make()
+        let shorthand: Value = .shared
+        """
+        let output = """
+        let named = Value.make()
+        let shorthand = Value.shared
+        """
+        try testPropertyTypeIndex(declarations: declarations, input: input, output: output, placement: .inferred)
+    }
+
+    func testIndexedConditionalBranchesPreserveAmbiguousAnnotations() throws {
+        let declarations = """
+        struct Value {
+            static func make() -> Value { Value() }
+            static func make() -> Int { 1 }
+        }
+        """
+        let input = """
+        let value: Value = if flag { .make() } else { .make() }
+        """
+        try testPropertyTypeIndex(declarations: declarations, input: input, output: input, placement: .inferred)
+    }
+
+    func testIndexedNestedResultTypeIsNotAssumedGlobal() throws {
+        let declarations = """
+        struct Tools {
+            struct Result {}
+            static var result: Result { Result() }
+            static var results: [Result] { [] }
+        }
+        struct Result {}
+        """
+        let input = """
+        let result = Tools.result
+        let results = Tools.results
+        """
+        try testPropertyTypeIndex(declarations: declarations, input: input, output: input, placement: .explicit)
+    }
+
+    func testIndexedStaticMemberRespectsPreservedSymbols() {
+        let input = """
+        enum Tools {
+            static var text: String {
+                "hello"
+            }
+        }
+
+        let value = Tools.text
+        """
+        for symbol in ["Tools", "text", "String"] {
+            testFormatting(for: input, rule: .propertyTypes,
+                           options: FormatOptions(propertyTypes: .explicit, preservedPropertyTypes: [symbol]))
+        }
+    }
+
+    private func testPropertyTypeIndex(
+        declarations: String, input: String, output: String, placement: PropertyTypes,
+        file: StaticString = #file, line: UInt = #line
+    ) throws {
+        _ = FormatRules.all
+        let fileURL = URL(fileURLWithPath: "/Project/Use.swift")
+        let options = FormatOptions(propertyTypes: placement, inferredTypesInConditionalExpressions: true, swiftVersion: "5.9")
+        let project = ProjectIndex(files: [
+            "/Project/Declarations.swift": makeSourceFileIndex(from: declarations, moduleIdentifiers: ["App"]),
+            fileURL.path: makeSourceFileIndex(from: input, moduleIdentifiers: ["App"]),
+        ])
+        let result = try applyRules(
+            [.propertyTypes], to: tokenize(input), with: options, trackChanges: false, range: nil,
+            context: FormattingContext(currentFileURL: fileURL, projectIndex: project)
+        )
+        XCTAssertEqual(sourceCode(for: result.tokens), output, file: file, line: line)
+        let localInput = declarations + "\n" + input
+        let local = try applyRules([.propertyTypes], to: tokenize(localInput), with: options,
+                                   trackChanges: false, range: nil)
+        XCTAssertEqual(sourceCode(for: local.tokens), declarations + "\n" + output, file: file, line: line)
+    }
+
+    func testExplicitStaticMemberQualifierPolicy() {
+        let input = """
+        var value = LongBar.value
+        """
+        let output = """
+        var value: LongBar = .value
+        """
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions],
+                       options: FormatOptions(propertyTypes: .explicit))
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions],
+                       options: FormatOptions(initTypes: .always, propertyTypes: .explicit))
+    }
+
+    func testExplicitQualifierPolicy() {
+        let input = """
+        var value = LongBar()
+        """
+        let explicit = """
+        var value: LongBar = LongBar()
+        """
+        let contextual = """
+        var value: LongBar = .init()
+        """
+        testFormatting(for: input, [explicit], rules: [.propertyTypes, .implicitMemberExpressions],
+                       options: FormatOptions(initTypes: .always, propertyTypes: .explicit))
+        testFormatting(for: input, [contextual], rules: [.propertyTypes, .implicitMemberExpressions],
+                       options: FormatOptions(propertyTypes: .explicit))
+    }
+
+    func testPreservesShortConstructorNamesByDefault() {
+        let input = """
+        var value = Tiny()
+        """
+        let preserved = """
+        var value: Tiny = Tiny()
+        """
+        let shortened = """
+        var value: Tiny = .init()
+        """
+        testFormatting(for: input, [preserved], rules: [.propertyTypes, .implicitMemberExpressions],
+                       options: FormatOptions(propertyTypes: .explicit))
+        testFormatting(for: input, [shortened], rules: [.propertyTypes, .implicitMemberExpressions],
+                       options: FormatOptions(initTypeMinLength: 4, propertyTypes: .explicit))
+    }
+
+    func testExplicitQualifiersWithInferredAnnotations() {
+        let input = """
+        var value: LongBar = .init()
+        """
+        let output = """
+        var value = LongBar()
+        """
+        testFormatting(for: input, [output], rules: [.propertyTypes, .redundantInit],
+                       options: FormatOptions(initTypes: .always, propertyTypes: .inferred))
+    }
+
     func testConvertsExplicitTypeToInferredType() {
         let input = """
         let foo: Foo = .init()
@@ -37,8 +266,8 @@ final class PropertyTypesTests: XCTestCase {
         let lowercaseType = c_type.init()
         """
 
-        let options = FormatOptions(propertyTypes: .inferred)
-        testFormatting(for: input, [output], rules: [.propertyTypes, .redundantInit], options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferred)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions, .redundantInit], options: options)
     }
 
     func testConvertsInferredTypeToExplicitType() {
@@ -62,8 +291,8 @@ final class PropertyTypesTests: XCTestCase {
         let genericType: MyGenericType<Foo, Bar> = .init()
         """
 
-        let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, output, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testConvertsForceUnwrappedInitToExplicitType() {
@@ -75,8 +304,8 @@ final class PropertyTypesTests: XCTestCase {
         let url: URL = .init(string: "https://example.com")!
         """
 
-        let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, output, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testConvertsInitWithTrailingClosureToExplicitType() {
@@ -92,8 +321,8 @@ final class PropertyTypesTests: XCTestCase {
         }
         """
 
-        let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, output, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testPreservesInferredTypeForSubscriptedInit() {
@@ -101,8 +330,8 @@ final class PropertyTypesTests: XCTestCase {
         let first = Foo(bar)[0]
         """
 
-        let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit)
+        testFormatting(for: input, rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testConvertsInitWithDidSetObserverToExplicitType() {
@@ -118,8 +347,8 @@ final class PropertyTypesTests: XCTestCase {
         }
         """
 
-        let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, output, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testConvertsInitWithWillSetObserverToExplicitType() {
@@ -135,8 +364,8 @@ final class PropertyTypesTests: XCTestCase {
         }
         """
 
-        let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, output, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testConvertsTypeMembersToExplicitType() {
@@ -164,8 +393,8 @@ final class PropertyTypesTests: XCTestCase {
         }
         """
 
-        let options = FormatOptions(propertyTypes: .inferLocalsOnly)
-        testFormatting(for: input, output, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferLocalsOnly)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testConvertsLocalsToImplicitType() {
@@ -199,8 +428,8 @@ final class PropertyTypesTests: XCTestCase {
         }
         """
 
-        let options = FormatOptions(propertyTypes: .inferLocalsOnly)
-        testFormatting(for: input, [output], rules: [.propertyTypes, .redundantInit], options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferLocalsOnly)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions, .redundantInit], options: options)
     }
 
     func testPreservesInferredTypeFollowingTypeWithDots() {
@@ -209,8 +438,8 @@ final class PropertyTypesTests: XCTestCase {
         let color = Color.Theme.default
         """
 
-        let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit)
+        testFormatting(for: input, rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testPreservesExplicitTypeIfNoRHS() {
@@ -219,8 +448,8 @@ final class PropertyTypesTests: XCTestCase {
         let bar: Bar
         """
 
-        let options = FormatOptions(propertyTypes: .inferred)
-        testFormatting(for: input, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferred)
+        testFormatting(for: input, rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testPreservesImplicitTypeIfNoRHSType() {
@@ -231,8 +460,8 @@ final class PropertyTypesTests: XCTestCase {
         let array = ["string"]
         """
 
-        let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit)
+        testFormatting(for: input, rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testPreservesImplicitForVoidAndTuples() {
@@ -246,8 +475,8 @@ final class PropertyTypesTests: XCTestCase {
         let foo = [foo: bar].first
         """
 
-        let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, rule: .propertyTypes, options: options, exclude: [.void])
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit)
+        testFormatting(for: input, rules: [.propertyTypes, .implicitMemberExpressions], options: options, exclude: [.void])
     }
 
     func testPreservesExplicitTypeIfUsingLocalValueOrLiteral() {
@@ -258,8 +487,15 @@ final class PropertyTypesTests: XCTestCase {
         let number: CGFloat = 12.345
         let tuple: (String, Int) = ("foo", 123)
         """
-        let options = FormatOptions(propertyTypes: .inferred)
-        testFormatting(for: input, rule: .propertyTypes, options: options, exclude: [.redundantType])
+        let output = """
+        let foo: Foo = localFoo
+        let bar: Bar = localBar
+        let int: Int64 = 1234
+        let number: CGFloat = 12.345
+        let tuple = ("foo", 123)
+        """
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferred)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options, exclude: [.redundantType])
     }
 
     func testCompatibleWithRedundantTypeInferred() {
@@ -271,8 +507,8 @@ final class PropertyTypesTests: XCTestCase {
         let foo = Foo()
         """
 
-        let options = FormatOptions(propertyTypes: .inferred)
-        testFormatting(for: input, [output], rules: [.redundantType, .propertyTypes], options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferred)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testCompatibleWithRedundantTypeExplicit() {
@@ -284,8 +520,8 @@ final class PropertyTypesTests: XCTestCase {
         let foo: Foo = .init()
         """
 
-        let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, [output], rules: [.redundantType, .propertyTypes], options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testCompatibleWithRedundantTypeInferLocalsOnly() {
@@ -309,8 +545,8 @@ final class PropertyTypesTests: XCTestCase {
         }
         """
 
-        let options = FormatOptions(propertyTypes: .inferLocalsOnly)
-        testFormatting(for: input, [output], rules: [.redundantType, .propertyTypes, .redundantInit], options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferLocalsOnly)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions, .redundantInit], options: options)
     }
 
     func testPropertyTypeWithIfExpressionDisabledByDefault() {
@@ -323,8 +559,8 @@ final class PropertyTypesTests: XCTestCase {
             }
         """
 
-        let options = FormatOptions(propertyTypes: .inferred)
-        testFormatting(for: input, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferred)
+        testFormatting(for: input, rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testPropertyTypeWithIfExpression() {
@@ -346,8 +582,8 @@ final class PropertyTypesTests: XCTestCase {
             }
         """
 
-        let options = FormatOptions(propertyTypes: .inferred, inferredTypesInConditionalExpressions: true)
-        testFormatting(for: input, [output], rules: [.propertyTypes, .redundantInit], options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferred, inferredTypesInConditionalExpressions: true)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions, .redundantInit], options: options)
     }
 
     func testPropertyTypeWithSwitchExpression() {
@@ -371,8 +607,8 @@ final class PropertyTypesTests: XCTestCase {
             }
         """
 
-        let options = FormatOptions(propertyTypes: .inferred, inferredTypesInConditionalExpressions: true)
-        testFormatting(for: input, [output], rules: [.propertyTypes, .redundantInit], options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferred, inferredTypesInConditionalExpressions: true)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions, .redundantInit], options: options)
     }
 
     func testPreservesNonMatchingIfExpression() {
@@ -385,8 +621,8 @@ final class PropertyTypesTests: XCTestCase {
             }
         """
 
-        let options = FormatOptions(propertyTypes: .inferred, inferredTypesInConditionalExpressions: true)
-        testFormatting(for: input, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferred, inferredTypesInConditionalExpressions: true)
+        testFormatting(for: input, rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testPreservesExplicitOptionalType() {
@@ -398,8 +634,8 @@ final class PropertyTypesTests: XCTestCase {
         let optionalFoo4: Foo! = Foo.foo
         """
 
-        let options = FormatOptions(propertyTypes: .inferred)
-        testFormatting(for: input, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferred)
+        testFormatting(for: input, rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testPreservesTypeWithSeparateDeclarationAndProperty() {
@@ -410,8 +646,8 @@ final class PropertyTypesTests: XCTestCase {
         })
         """
 
-        let options = FormatOptions(propertyTypes: .inferred)
-        testFormatting(for: input, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferred)
+        testFormatting(for: input, rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testPreservesTypeWithExistentialAny() {
@@ -420,7 +656,7 @@ final class PropertyTypesTests: XCTestCase {
         struct MyShapeStyle: ShapeStyle {}
 
         extension ShapeStyle where Self == MyShapeStyle {
-            static var myShape: MyShapeStyle { MyShapeStyle() }
+            static var myShape: MyShapeStyle { .init() }
         }
 
         /// This compiles
@@ -431,8 +667,8 @@ final class PropertyTypesTests: XCTestCase {
         // let myShape3 = (any ShapeStyle).myShape
         """
 
-        let options = FormatOptions(propertyTypes: .inferred)
-        testFormatting(for: input, rule: .propertyTypes, options: options, exclude: [.wrapFunctionBodies, .wrapPropertyBodies])
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferred)
+        testFormatting(for: input, rules: [.propertyTypes, .implicitMemberExpressions], options: options, exclude: [.wrapPropertyBodies])
     }
 
     func testPreservesTypeWithSomeKeyword() {
@@ -445,8 +681,8 @@ final class PropertyTypesTests: XCTestCase {
         // let myShape4 = (some ShapeStyle).myShape
         """
 
-        let options = FormatOptions(propertyTypes: .inferred)
-        testFormatting(for: input, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferred)
+        testFormatting(for: input, rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testPreservesExplicitRightHandSideWithOperator() {
@@ -464,8 +700,8 @@ final class PropertyTypesTests: XCTestCase {
         let dynamicTypeSizeRange = ClosedRange<DynamicTypeSize>.convertFromLiteral(.large ... .xxxLarge)
         """
 
-        let options = FormatOptions(propertyTypes: .inferred)
-        testFormatting(for: input, output, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferred)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testRedundantTypeInModelClassNotStripped() {
@@ -476,8 +712,8 @@ final class PropertyTypesTests: XCTestCase {
             var created: Date = Date.now
         }
         """
-        let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit)
+        testFormatting(for: input, rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testPreservesInferredRightHandSideWithOperators() {
@@ -487,8 +723,8 @@ final class PropertyTypesTests: XCTestCase {
         let foo = Foo.bar ... baaz
         """
 
-        let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit)
+        testFormatting(for: input, rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testNonUppercaseSymbolsNotTreatedAsTypes() {
@@ -497,8 +733,24 @@ final class PropertyTypesTests: XCTestCase {
         let foo = _bar()
         """
 
-        let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit)
+        testFormatting(for: input, rules: [.propertyTypes, .implicitMemberExpressions], options: options)
+    }
+
+    func testCustomPreservedPropertyTypesPreservePackageDefault() throws {
+        let input = """
+        let package = Package(name: "Example")
+        let custom = CustomType()
+        let other = OtherType()
+        """
+        let output = """
+        let package = Package(name: "Example")
+        let custom = CustomType()
+        let other: OtherType = .init()
+        """
+        var options = FormatOptions(propertyTypes: .explicit)
+        try Descriptors.preservedPropertyTypes.toOptions("CustomType", &options)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testPreservesUserProvidedSymbolTypes() {
@@ -530,8 +782,8 @@ final class PropertyTypesTests: XCTestCase {
         }
         """
 
-        let options = FormatOptions(propertyTypes: .inferLocalsOnly, preservedPropertyTypes: ["Foo", "Baaz", "quux"])
-        testFormatting(for: input, output, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferLocalsOnly, preservedPropertyTypes: ["Foo", "Baaz", "quux"])
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testPreserveInitIfExplicitlyExcluded() {
@@ -563,8 +815,8 @@ final class PropertyTypesTests: XCTestCase {
         }
         """
 
-        let options = FormatOptions(propertyTypes: .inferLocalsOnly, preservedPropertyTypes: ["init"])
-        testFormatting(for: input, output, rule: .propertyTypes, options: options, exclude: [.redundantInit])
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferLocalsOnly, preservedPropertyTypes: ["init"])
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options, exclude: [.redundantInit])
     }
 
     func testClosureBodyIsConsideredLocal() {
@@ -622,8 +874,8 @@ final class PropertyTypesTests: XCTestCase {
         }
         """
 
-        let options = FormatOptions(propertyTypes: .inferLocalsOnly)
-        testFormatting(for: input, [output], rules: [.propertyTypes, .redundantInit], options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferLocalsOnly)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions, .redundantInit], options: options)
     }
 
     func testIfGuardConditionsPreserved() {
@@ -641,8 +893,8 @@ final class PropertyTypesTests: XCTestCase {
         }
         """
 
-        let options = FormatOptions(propertyTypes: .inferLocalsOnly)
-        testFormatting(for: input, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferLocalsOnly)
+        testFormatting(for: input, rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testPropertyObserversConsideredLocal() {
@@ -665,8 +917,8 @@ final class PropertyTypesTests: XCTestCase {
         }
         """
 
-        let options = FormatOptions(propertyTypes: .inferLocalsOnly)
-        testFormatting(for: input, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferLocalsOnly)
+        testFormatting(for: input, rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testHandlesEscapedIdentifiers() {
@@ -680,8 +932,8 @@ final class PropertyTypesTests: XCTestCase {
         let `property with raw identifier 2`: `Escaped Type Name` = .staticMember
         """
 
-        let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, output, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testEmptyArrayLiteralToInferredType() {
@@ -695,8 +947,8 @@ final class PropertyTypesTests: XCTestCase {
         var numbers = [Double]()
         let matrix = [[String]]()
         """
-        let options = FormatOptions(propertyTypes: .inferred)
-        testFormatting(for: input, output, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferred)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testEmptyDictionaryLiteralToInferredType() {
@@ -710,8 +962,8 @@ final class PropertyTypesTests: XCTestCase {
         var mapping = [Int: String]()
         let nested = [String: [Int: Bool]]()
         """
-        let options = FormatOptions(propertyTypes: .inferred)
-        testFormatting(for: input, output, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferred)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testEmptyCollectionInitToCollectionLiteral() {
@@ -727,8 +979,8 @@ final class PropertyTypesTests: XCTestCase {
         let nested: [String: [Int: Bool]] = [:]
         let repeatedArray: [Int] = .init(repeating: 0, count: 10)
         """
-        let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, output, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testEmptyCollectionLiteralWithSpaces() {
@@ -740,11 +992,11 @@ final class PropertyTypesTests: XCTestCase {
         let array = [Int]()
         let dict = [String: Int]()
         """
-        let options = FormatOptions(propertyTypes: .inferred)
-        testFormatting(for: input, output, rule: .propertyTypes, options: options, exclude: [.spaceInsideBrackets, .spaceAroundOperators])
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferred)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
-    func testNonEmptyCollectionLiteralsNotChanged() {
+    func testRemovesRedundantDictionaryTypeAndInfersEmptyCollectionType() {
         let input = """
         let array: [Int] = [1, 2, 3]
         let dict: [String: Int] = ["key": 1]
@@ -753,11 +1005,11 @@ final class PropertyTypesTests: XCTestCase {
 
         let output = """
         let array: [Int] = [1, 2, 3]
-        let dict: [String: Int] = ["key": 1]
+        let dict = ["key": 1]
         let emptyArray = [Int]()
         """
-        let options = FormatOptions(propertyTypes: .inferred)
-        testFormatting(for: input, output, rule: .propertyTypes, options: options, exclude: [.redundantType])
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferred)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options, exclude: [.redundantType])
     }
 
     func testEmptyCollectionLiteralWithComplexTypes() {
@@ -773,8 +1025,8 @@ final class PropertyTypesTests: XCTestCase {
         let generic = [MyType<T>]()
         let genericDict = [MyKey<T>: MyValue<U>]()
         """
-        let options = FormatOptions(propertyTypes: .inferred)
-        testFormatting(for: input, output, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferred)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testEmptySetLiteralToInferredType() {
@@ -788,8 +1040,8 @@ final class PropertyTypesTests: XCTestCase {
         var strings = Set<String>()
         let nested = Set<Set<Bool>>()
         """
-        let options = FormatOptions(propertyTypes: .inferred)
-        testFormatting(for: input, output, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferred)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testEmptySetInitToSetLiteral() {
@@ -805,8 +1057,8 @@ final class PropertyTypesTests: XCTestCase {
         let nested: Set<Set<Int>> = []
         let capacitySet: Set<Int> = .init(minimumCapacity: 10)
         """
-        let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, output, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testExplicitTypeSimplifiesToIntegerLiteral() {
@@ -820,8 +1072,8 @@ final class PropertyTypesTests: XCTestCase {
         let b: Int16 = 42
         let c: UInt64 = 100
         """
-        let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, output, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testExplicitTypeSimplifiesToFloatLiteral() {
@@ -833,8 +1085,8 @@ final class PropertyTypesTests: XCTestCase {
         let a: Float = 3.14
         let b: Float16 = 1.0
         """
-        let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, output, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testExplicitTypeSimplifiesToStringLiteral() {
@@ -846,8 +1098,8 @@ final class PropertyTypesTests: XCTestCase {
         let a: StaticString = "hello"
         let b: Substring = "world"
         """
-        let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, output, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testExplicitTypeDoesNotSimplifyNonLiteralArg() {
@@ -857,8 +1109,8 @@ final class PropertyTypesTests: XCTestCase {
         let output = """
         let a: UInt8 = .init(someVariable)
         """
-        let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, output, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testExplicitTypeDoesNotSimplifyUnknownType() {
@@ -868,8 +1120,8 @@ final class PropertyTypesTests: XCTestCase {
         let output = """
         let a: CGFloat = .init(3.14)
         """
-        let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, output, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testExplicitTypeSimplifiesIntegerLiteralForFloatType() {
@@ -881,8 +1133,8 @@ final class PropertyTypesTests: XCTestCase {
         let a: Float = 3
         let b: Double = 42
         """
-        let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, output, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
     }
 
     func testExplicitTypeSimplifiesSetWithArrayLiteral() {
@@ -892,7 +1144,42 @@ final class PropertyTypesTests: XCTestCase {
         let output = """
         let s: Set<Int> = [1, 2, 3]
         """
-        let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, output, rule: .propertyTypes, options: options)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit)
+        testFormatting(for: input, [output], rules: [.propertyTypes, .implicitMemberExpressions], options: options)
+    }
+
+    func testAnnotationPlacementDoesNotChooseConstructorSpelling() {
+        let input = """
+        let view = CustomView()
+        """
+        let output = """
+        let view: CustomView = CustomView()
+        """
+        testFormatting(for: input, output, rule: .propertyTypes,
+                       options: FormatOptions(initTypes: .always, propertyTypes: .explicit))
+    }
+
+    func testRedundantOnlyDoesNotMoveAnnotations() {
+        let input = """
+        let global = LongName()
+        func foo() {
+            let duplicate: LongName = LongName()
+            let explicit: LongName = .init()
+        }
+        """
+        let output = """
+        let global = LongName()
+        func foo() {
+            let duplicate = LongName()
+            let explicit: LongName = .init()
+        }
+        """
+        testFormatting(for: input, output, rule: .propertyTypes,
+                       options: FormatOptions(propertyTypesMode: .redundantOnly))
+    }
+
+    func testPropertyTypesDisabledByDefault() {
+        XCTAssertTrue(FormatRule.propertyTypes.disabledByDefault)
+        XCTAssertTrue(FormatRule.redundantType.isDeprecated)
     }
 }

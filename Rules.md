@@ -7,6 +7,7 @@
 * [anyObjectProtocol](#anyObjectProtocol)
 * [applicationMain](#applicationMain)
 * [assertionFailures](#assertionFailures)
+* [availabilityConditions](#availabilityConditions)
 * [blankLineAfterImports](#blankLineAfterImports)
 * [blankLinesAroundMark](#blankLinesAroundMark)
 * [blankLinesAtEndOfScope](#blankLinesAtEndOfScope)
@@ -27,15 +28,19 @@
 * [emptyBraces](#emptyBraces)
 * [enumNamespaces](#enumNamespaces)
 * [environmentEntry](#environmentEntry)
+* [explicitSelfCapture](#explicitSelfCapture)
 * [extensionAccessControl](#extensionAccessControl)
 * [extensionAttributes](#extensionAttributes)
 * [fileHeader](#fileHeader)
 * [fileMacro](#fileMacro)
 * [genericExtensions](#genericExtensions)
+* [guardCase](#guardCase)
 * [headerFileName](#headerFileName)
 * [hoistAwait](#hoistAwait)
 * [hoistPatternLet](#hoistPatternLet)
 * [hoistTry](#hoistTry)
+* [ifCase](#ifCase)
+* [implicitMemberExpressions](#implicitMemberExpressions)
 * [indent](#indent)
 * [initCoderUnavailable](#initCoderUnavailable)
 * [leadingDelimiters](#leadingDelimiters)
@@ -52,8 +57,10 @@
 * [preferKeyPath](#preferKeyPath)
 * [redundantAsync](#redundantAsync)
 * [redundantBackticks](#redundantBackticks)
+* [redundantBlankLines](#redundantBlankLines)
 * [redundantBreak](#redundantBreak)
 * [redundantClosure](#redundantClosure)
+* [redundantCompactMap](#redundantCompactMap)
 * [redundantEmptyView](#redundantEmptyView)
 * [redundantEnumerated](#redundantEnumerated)
 * [redundantEquatable](#redundantEquatable)
@@ -68,6 +75,7 @@
 * [redundantNilInit](#redundantNilInit)
 * [redundantObjc](#redundantObjc)
 * [redundantOptionalBinding](#redundantOptionalBinding)
+* [redundantOverload](#redundantOverload)
 * [redundantParens](#redundantParens)
 * [redundantPattern](#redundantPattern)
 * [redundantPublic](#redundantPublic)
@@ -77,8 +85,8 @@
 * [redundantStaticSelf](#redundantStaticSelf)
 * [redundantSwiftTestingSuite](#redundantSwiftTestingSuite)
 * [redundantSwiftUIGroup](#redundantSwiftUIGroup)
+* [redundantSwiftVersionCheck](#redundantSwiftVersionCheck)
 * [redundantThrows](#redundantThrows)
-* [redundantType](#redundantType)
 * [redundantTypedThrows](#redundantTypedThrows)
 * [redundantVariable](#redundantVariable)
 * [redundantVoidReturnType](#redundantVoidReturnType)
@@ -112,6 +120,7 @@
 * [wrap](#wrap)
 * [wrapArguments](#wrapArguments)
 * [wrapAttributes](#wrapAttributes)
+* [wrapMultilineBodies](#wrapMultilineBodies)
 * [wrapMultilineStatementBraces](#wrapMultilineStatementBraces)
 * [wrapSingleLineComments](#wrapSingleLineComments)
 * [yodaConditions](#yodaConditions)
@@ -119,8 +128,11 @@
 # Opt-in Rules (disabled by default)
 
 * [acronyms](#acronyms)
+* [alignAssignments](#alignAssignments)
 * [blankLineAfterSwitchCase](#blankLineAfterSwitchCase)
 * [blankLinesAfterGuardStatements](#blankLinesAfterGuardStatements)
+* [blankLinesAroundMultilineStatements](#blankLinesAroundMultilineStatements)
+* [blankLinesBeforeComments](#blankLinesBeforeComments)
 * [blockComments](#blockComments)
 * [commonTypos](#commonTypos)
 * [emptyExtensions](#emptyExtensions)
@@ -130,6 +142,7 @@
 * [markTypes](#markTypes)
 * [noExplicitOwnership](#noExplicitOwnership)
 * [noGuardInTests](#noGuardInTests)
+* [onChangeParameters](#onChangeParameters)
 * [organizeDeclarations](#organizeDeclarations)
 * [preferContains](#preferContains)
 * [preferCountWhere](#preferCountWhere)
@@ -137,20 +150,25 @@
 * [preferFinalClasses](#preferFinalClasses)
 * [preferFirstWhere](#preferFirstWhere)
 * [preferFlatMap](#preferFlatMap)
+* [preferIfElseExpressions](#preferIfElseExpressions)
 * [preferLazyMap](#preferLazyMap)
 * [preferMinOverSorted](#preferMinOverSorted)
+* [preferNonfailableStringConversions](#preferNonfailableStringConversions)
 * [preferStructSwiftTestingSuites](#preferStructSwiftTestingSuites)
 * [preferSwiftStringAPI](#preferSwiftStringAPI)
 * [preferSwiftTesting](#preferSwiftTesting)
 * [privateSwiftUIDynamicProperties](#privateSwiftUIDynamicProperties)
 * [propertyTypes](#propertyTypes)
 * [redundantExtendedLifetime](#redundantExtendedLifetime)
-* [redundantOverload](#redundantOverload)
 * [redundantSendable](#redundantSendable)
+* [redundantSwiftUIViewMainActor](#redundantSwiftUIViewMainActor)
+* [reflowComments](#reflowComments)
+* [residualPrint](#residualPrint)
 * [singlePropertyPerLine](#singlePropertyPerLine)
 * [sortSwitchCases](#sortSwitchCases)
 * [testSuiteAccessControl](#testSuiteAccessControl)
-* [unusedPrivateDeclarations](#unusedPrivateDeclarations)
+* [unusedDeclarations](#unusedDeclarations)
+* [unwrap](#unwrap)
 * [urlMacro](#urlMacro)
 * [validateTestCases](#validateTestCases)
 * [wrapCaseBodies](#wrapCaseBodies)
@@ -172,11 +190,13 @@
 
 * [privateStateVariables](#privateStateVariables)
 * [redundantProperty](#redundantProperty)
+* [redundantType](#redundantType)
 * [redundantViewBuilder](#redundantViewBuilder)
 * [sortedImports](#sortedImports)
 * [sortedSwitchCases](#sortedSwitchCases)
 * [specifiers](#specifiers)
 * [throwingTests](#throwingTests)
+* [unusedPrivateDeclarations](#unusedPrivateDeclarations)
 * [wrapConditionalBodies](#wrapConditionalBodies)
 
 ----------
@@ -189,7 +209,7 @@ Option | Description
 --- | ---
 `--acronyms` | Acronyms to auto-capitalize. Defaults to "ID,URL,UUID"
 `--preserve-acronyms` | List of symbols to be ignored by the acronyms rule
-`--acronym-visibility` | Capitalize acronyms at or below this visibility threshold: "public", "package", "internal" (default), "fileprivate" or "private"
+`--acronym-visibility` | Capitalize acronyms at or below this visibility threshold: "public", "package", "internal" (default) or "file"
 
 <details>
 <summary>Examples</summary>
@@ -208,6 +228,52 @@ Option | Description
 - let entityUuid: UUID
 + let entityUUID: UUID
 ```
+
+</details>
+<br/>
+
+## alignAssignments
+
+Align the `=` of neighboring property declarations, enum case raw values, and assignment statements.
+
+Option | Description
+--- | ---
+`--align-assignments` | Assignments to align with each other: "consecutive" (default) or "scope"
+
+<details>
+<summary>Examples</summary>
+
+Assignments in the same scope are aligned until a blank line:
+
+```diff
+  struct DeathStar {
+-     let capacity = 25_000
++     let capacity            = 25_000
+      let commander: Person
+-     var isIndestructible = false
++     var isIndestructible    = false
+      var hasOnlyOneWeakPoint = true
+
+      var shieldStrength = 1.0
+-     var crew = [Person]()
++     var crew           = [Person]()
+  }
+```
+
+With `--align-assignments scope`, all assignments in the same scope are aligned,
+even when separated by blank lines:
+
+```diff
+  struct DeathStar {
+-     let capacity = 25_000
++     let capacity         = 25_000
+      let commander: Person
+
+      var isIndestructible = false
+  }
+```
+
+Assignments are not aligned if doing so would exceed the `--max-width`.
 
 </details>
 <br/>
@@ -280,6 +346,26 @@ and `precondition(false, ...)` to `preconditionFailure(...)`.
 ```diff
 - precondition(false, "message")
 + preconditionFailure("message")
+```
+
+</details>
+<br/>
+
+## availabilityConditions
+
+Omit redundant zero minor versions in platform availability checks and attributes.
+
+<details>
+<summary>Examples</summary>
+
+```diff
+- if #available(iOS 26.0, macOS 26.1, *) {
++ if #available(iOS 26, macOS 26.1, *) {
+```
+
+```diff
+- @available(iOS, introduced: 18.0, deprecated: 26.0.1)
++ @available(iOS, introduced: 18, deprecated: 26.0.1)
 ```
 
 </details>
@@ -418,6 +504,33 @@ Option | Description
 </details>
 <br/>
 
+## blankLinesAroundMultilineStatements
+
+Insert blank lines before and after multiline statements.
+
+<details>
+<summary>Examples</summary>
+
+```diff
+  func prepareOrders() {
+      let orders = loadOrders(
+          from: warehouse,
+          limit: 100
+      )
++
+      guard !orders.isEmpty else {
+          return
+      }
++
+      for order in orders {
+          order.prepare()
+      }
+  }
+```
+
+</details>
+<br/>
+
 ## blankLinesAtEndOfScope
 
 Remove or insert trailing blank line at the end of a scope.
@@ -546,6 +659,37 @@ With `--type-blank-lines start-only` and `--scope-blank-lines preserve`:
 
           baz()
       }
+  }
+```
+
+</details>
+<br/>
+
+## blankLinesBeforeComments
+
+Insert blank lines before comments that appear before statements or declarations.
+
+<details>
+<summary>Examples</summary>
+
+```diff
+  let destination = solarSystem.planets[0]
++
+  // Refuel before departing for the next planet.
+  spacecraft.refuel()
+  spacecraft.launch(toward: destination)
+```
+
+```diff
+  struct SolarSystem {
+      /// The inner terrestrial planets
+      let innerPlanets = [mercury, venus, earth, mars]
++
+      /// The outer gas giants
+      let outerPlanets = [jupiter, saturn, uranus, neptune]
++
+      /// Minor dwarf planets in the asteroid belt and kuiper belt
+      let dwarfPlanets = [ceres, pluto, eris]
   }
 ```
 
@@ -690,7 +834,7 @@ Correct common spelling mistakes in comments and identifiers.
 
 Option | Description
 --- | ---
-`--typo-visibility` | Correct typos at or below this visibility threshold: "public", "package", "internal", "fileprivate" (default) or "private"
+`--typo-visibility` | Correct typos at or below this visibility threshold: "public", "package", "internal" or "file" (default)
 `--typos` | Comma-delimited list of typo=correction mappings
 `--ignore-typos` | Comma-delimited list of typos to ignore
 `--prefer-us-spelling` | Prefer US spellings: "true" or "false" (default)
@@ -1162,6 +1306,32 @@ Updates SwiftUI `EnvironmentValues` definitions to use the @Entry macro.
 </details>
 <br/>
 
+## explicitSelfCapture
+
+Add `[self]` to closures that explicitly reference `self`.
+
+Option | Description
+--- | ---
+`--explicit-self-capture` | Add `[self]` for any explicit reference or only for multiple references: "always" or "multiple-only" (default)
+
+<details>
+<summary>Examples</summary>
+
+```diff
+- run { self.refresh(self.value) }
++ run { [self] in self.refresh(self.value) }
+```
+
+By default, the closure body must contain at least two explicit references to `self`.
+Use `--explicit-self-capture always` to add a capture for a single reference as well.
+The rule preserves existing captures and skips contexts
+where capturing a value would change how mutable `self` is accessed.
+
+On Swift 5.3 and later, the `redundantSelf` rule can remove `self.` from the body after capture.
+
+</details>
+<br/>
+
 ## extensionAccessControl
 
 Configure the placement of an extension's access control keyword.
@@ -1434,6 +1604,29 @@ Option | Description
 </details>
 <br/>
 
+## guardCase
+
+Convert guard case statements followed by a return to switch statements.
+
+<details>
+<summary>Examples</summary>
+
+```diff
+  func isLoading(_ state: State) -> Bool {
+-     guard case .loading = state else { return false }
+-     return true
++     switch state {
++     case .loading:
++         return true
++     default:
++         return false
++     }
+  }
+```
+
+</details>
+<br/>
+
 ## headerFileName
 
 Ensure file name in header comment matches the actual file name.
@@ -1462,7 +1655,7 @@ Move inline `await` keyword(s) to start of expression.
 
 Option | Description
 --- | ---
-`--async-capturing` | List of functions with async @autoclosure arguments
+`--async-capturing` | List of functions with async @autoclosure arguments (detected automatically when declared in the same file, or in other project files when project indexing is available)
 
 <details>
 <summary>Examples</summary>
@@ -1515,7 +1708,7 @@ Move inline `try` keyword(s) to start of expression.
 
 Option | Description
 --- | ---
-`--throw-capturing` | List of functions with throwing @autoclosure arguments
+`--throw-capturing` | List of functions with throwing @autoclosure arguments (detected automatically when declared in the same file, or in other project files when project indexing is available)
 
 <details>
 <summary>Examples</summary>
@@ -1533,9 +1726,48 @@ Option | Description
 </details>
 <br/>
 
+## ifCase
+
+Convert if case statements to switch statements or expressions.
+
+Option | Description
+--- | ---
+`--exhaustive-only` | Convert only exhaustive if case statements: "true" (default) or "false"
+
+<details>
+<summary>Examples</summary>
+
+`--exhaustive-only true`:
+
+```diff
+- if case let .success(value) = result {
++ switch result {
++ case let .success(value):
+      handle(value)
+- } else {
++ default:
+      handle(fallback)
+  }
+```
+
+`--exhaustive-only false`:
+
+```diff
+- if case let .success(value) = result {
++ switch result {
++ case let .success(value):
+      handle(value)
++ default:
++     break
+  }
+```
+
+</details>
+<br/>
+
 ## ifExpressions
 
-Prefer if expressions over ternary operators in functions and computed properties.
+Prefer if expressions over ternary operators where the result type is known, and over `Optional.map` with a `??` default value.
 
 Option | Description
 --- | ---
@@ -1554,6 +1786,85 @@ Option | Description
 +     }
   }
 ```
+
+```diff
+- let width: Double = isExpanded ? 20 : 10
++ let width: Double = if isExpanded { 20 } else { 10 }
+```
+
+```diff
+  func label(for count: Int?) -> String {
+-     count.map { "\($0) items" } ?? "No items"
++     if let count { "\(count) items" } else { "No items" }
+  }
+```
+
+```diff
+- let width: Double = size.map { $0.width * scale } ?? 0
++ let width: Double = if let size { size.width * scale } else { 0 }
+```
+
+</details>
+<br/>
+
+## implicitMemberExpressions
+
+Control explicit type qualifiers on static members and constructors.
+
+Option | Description
+--- | ---
+`--init-types` | Explicit constructor type names: "always", "auto" (default) or "inferred"
+`--init-type-min-length` | Minimum type name length for shortening to .init (default is 5)
+
+<details>
+<summary>Examples</summary>
+
+Shortens static members such as `Bar.member` to `.member` whenever the expected
+type can be resolved, including assignments and function arguments. The type can
+come from the current file or the project index.
+
+```diff
+  // Static members are shortened with any --init-types setting
+  var value: Bar
+- value = Bar.member
++ value = .member
+
+  // --init-types auto
+  func makeView() -> CustomView {
+-     CustomView()
++     .init()
+  }
+
+  // auto leaves separate assignments unchanged
+  var view: CustomView
+  view = CustomView()
+
+  // --init-types inferred also shortens separate assignments
+  var view: CustomView
+- view = CustomView()
++ view = .init()
+
+  // --init-types always
+  func makeView() -> CustomView {
+-     .init()
++     CustomView()
+  }
+```
+
+The `--init-types` option controls constructor calls only:
+
+- `auto` (default): use `.init()` when the type is written in the enclosing
+  declaration, such as a function's return type or a variable's type annotation.
+- `inferred`: shorten assignments and function arguments when their expected
+  type can be found elsewhere in the file or project.
+- `always`: always write the constructor type name explicitly, expanding `.init()`
+  to `CustomView()` when the type can be determined.
+
+Expressions are left unchanged if the expected type is unknown or ambiguous.
+
+Constructor shortening is only applied to type names of >= 5 characters by default.
+Change this with `--init-type-min-length`, or set it to `0` to allow any length.
+This limit does not apply to static members.
 
 </details>
 <br/>
@@ -1941,6 +2252,10 @@ Write tests that use `throws` instead of using `try!`.
 
 Use XCTUnwrap or #require in test cases, rather than force unwrapping.
 
+Option | Description
+--- | ---
+`--literal-force-unwraps` | Comma-delimited list of functions or types that may be force unwrapped when called with only literal arguments. Defaults to "URL,UnicodeScalar,Unicode.Scalar"
+
 <details>
 <summary>Examples</summary>
 
@@ -1964,6 +2279,7 @@ Use XCTUnwrap or #require in test cases, rather than force unwrapping.
 -         let value = foo.bar!.value
 +     func testMyFeature() throws {
 +         let value = try XCTUnwrap(foo.bar?.value)
+          let url = URL(string: "https://example.com")!
       }
   }
 ```
@@ -2044,6 +2360,34 @@ Option | Description
 ```diff
 - let big = 123456.123
 + let big = 123_456.123
+```
+
+</details>
+<br/>
+
+## onChangeParameters
+
+Prefer the SwiftUI `onChange(of:)` closure with no parameters
+when neither the old value nor the new value is used.
+
+<details>
+<summary>Examples</summary>
+
+```diff
+  ScrollView { content }
+-   .onChange(of: store.items) { _, _ in
++   .onChange(of: store.items) {
+      scrollToBottom()
+    }
+```
+
+The closure is preserved when it uses the old value or the new value:
+
+```swift
+Toggle("Notifications", isOn: $isOn)
+  .onChange(of: isOn) { _, newValue in
+    service.update(isEnabled: newValue)
+  }
 ```
 
 </details>
@@ -2229,10 +2573,20 @@ Without this declaration, only functions will be reordered, while properties wil
 
 ## preferContains
 
-Prefer `contains` over `filter(_:).isEmpty`, `first(where:) != nil`, and `range(of:) != nil`.
+Prefer `contains` over `count(where:) > 0`, `count(where:) == 0`, `filter(_:).isEmpty`, `first(where:) != nil`, and `range(of:) != nil`.
 
 <details>
 <summary>Examples</summary>
+
+```diff
+- if messages.count(where: { $0.isUnread }) == 0 {
++ if !messages.contains(where: { $0.isUnread }) {
+```
+
+```diff
+- let hasNegative = numbers.count { $0 < 0 } > 0
++ let hasNegative = numbers.contains { $0 < 0 }
+```
 
 ```diff
 - if messages.filter({ $0.isUnread }).isEmpty {
@@ -2392,6 +2746,31 @@ Option | Description
 </details>
 <br/>
 
+## preferIfElseExpressions
+
+Join consecutive value-returning `if` statements and their fallback into an `if` / `else if` / `else` chain.
+
+<details>
+<summary>Examples</summary>
+
+```diff
+  func title(_ value: String?, _ subtitle: String?) -> String {
+      if let value {
+          return value
+-     }
+-     if let subtitle {
++     } else if let subtitle {
+          return subtitle
++     } else {
++         return "Untitled"
+      }
+-     return "Untitled"
+  }
+```
+
+</details>
+<br/>
+
 ## preferKeyPath
 
 Convert trivial `map { $0.foo }` closures to keyPath-based syntax.
@@ -2406,6 +2785,10 @@ Convert trivial `map { $0.foo }` closures to keyPath-based syntax.
 - let barArray = fooArray.compactMap { $0.optionalBar }
 + let barArray = fooArray.compactMap(\.optionalBar)
 ```
+
+Closures for `compactMap` and `flatMap` are converted only when the return type
+can be determined. This uses the project index when available, otherwise it is
+limited to declarations in the current file.
 
 </details>
 <br/>
@@ -2444,6 +2827,30 @@ Prefer `min()` over `sorted().first`.
 
 - let earliest = events.sorted(by: { $0.date < $1.date }).first
 + let earliest = events.min(by: { $0.date < $1.date })
+```
+
+</details>
+<br/>
+
+## preferNonfailableStringConversions
+
+Replace unwrapped `data(using: .utf8)` and `String(data:encoding: .utf8)` conversions with the nonfailable `Data(_:)` and `String(decoding:as:)` equivalents.
+
+<details>
+<summary>Examples</summary>
+
+```diff
+- let data = string.data(using: .utf8)!
++ let data = Data(string.utf8)
+
+- let string = String(data: data, encoding: .utf8)!
++ let string = String(decoding: data, as: UTF8.self)
+
+- let data = try XCTUnwrap(string.data(using: .utf8))
++ let data = Data(string.utf8)
+
+- guard let string = String(data: data, encoding: .utf8) else { return }
++ let string = String(decoding: data, as: UTF8.self)
 ```
 
 </details>
@@ -2567,7 +2974,11 @@ Adds `private` access control to SwiftUI state properties without existing acces
 
 ## privateSwiftUIDynamicProperties
 
-Adds `private` access control to SwiftUI dynamic properties without existing access control modifiers.
+Adds `private` access control to SwiftUI dynamic properties without existing access control modifiers. Wrappers listed in `--preserve-swiftui-property-wrapper-access-control` are left alone.
+
+Option | Description
+--- | ---
+`--preserve-swiftui-property-wrapper-access-control` | Comma-delimited list of SwiftUI property wrappers whose access control should be preserved, because the value is provided by the parent view
 
 <details>
 <summary>Examples</summary>
@@ -2587,58 +2998,48 @@ Adds `private` access control to SwiftUI dynamic properties without existing acc
 + @Environment(\.colorScheme) private var colorScheme
 ```
 
+`@Binding`, `@Bindable`, `@ObservedObject`, `@FocusState.Binding` and
+`@AccessibilityFocusState.Binding` properties are preserved by default,
+because the parent view provides them and making them `private` would
+also make the synthesized memberwise initializer private.
+
 </details>
 <br/>
 
 ## propertyTypes
 
-Convert property declarations to use inferred types (`let foo = Foo()`) or explicit types (`let foo: Foo = .init()`).
+Control type annotations in variable declarations.
 
 Option | Description
 --- | ---
 `--property-types` | Types in property declarations: "explicit", "inferred" or "infer-locals-only" (default)
+`--property-types-mode` | Move type annotations always or only remove redundant annotations: "always" (default) or "redundant-only"
 `--inferred-types` | Prefer inferred types: "exclude-cond-exprs" or "always" (default)
 `--preserved-property-types` | Comma-delimited list of symbols to be ignored and preserved as-is by the propertyTypes rule
 
 <details>
 <summary>Examples</summary>
 
-```diff
-  // with --propertytypes inferred
-- let view: UIView = .init()
-+ let view = UIView()
-
-- let color: Color = .red
-+ let color = Color.red
-
-- let array: [Int] = []
-+ let array = [Int]()
-```
+`--preserved-property-types` adds symbols to preserve as-is, in addition to
+the default `Package` exclusion. An empty value keeps the default exclusion.
 
 ```diff
-  // with --propertytypes explicit
-- let view = UIView()
-+ let view: UIView = .init()
+  // --property-types inferred
+- let view: CustomView = CustomView()
++ let view = CustomView()
 
-- let color = Color.red
-+ let color: Color = .red
-
-- let array = [Int]()
-+ let array: [Int] = []
+  // --property-types explicit
+- let view = CustomView()
++ let view: CustomView = CustomView()
 ```
 
-```diff
-  // with --propertytypes infer-locals-only
-  class Foo {
--     let view: UIView = UIView()
-+     let view: UIView = .init()
+`infer-locals-only` uses inferred types in local scopes and explicit annotations on
+stored properties and globals. `--property-types-mode redundant-only` only removes
+redundant annotations, without moving a type that appears only once.
 
-      func method() {
--         let view: UIView = UIView()
-+         let view = UIView()
-      }
-  }
-```
+Use `implicitMemberExpressions` to also shorten constructors to
+`.init()`. The `--init-types` and `--init-type-min-length` options control
+constructor spelling independently of annotation placement.
 
 </details>
 <br/>
@@ -2713,6 +3114,51 @@ Remove redundant backticks around identifiers.
 </details>
 <br/>
 
+## redundantBlankLines
+
+Remove redundant blank lines within declaration and control-flow headers, and between expression prefixes and their operands.
+
+<details>
+<summary>Examples</summary>
+
+```diff
+  @MainActor
+-
+  struct Foo {
+      @State
+-
+      var bar = 0
+  }
+```
+
+```diff
+  public
+-
+  final class Foo {}
+
+  let value = try
+-
+      await load()
+```
+
+```diff
+  let value:
+-
+      Int =
+-
+      0
+
+  func foo() -> some
+-
+      View { content }
+```
+
+Ordinary line wrapping is preserved. Blank lines between statements, arguments,
+collection elements, and at scope boundaries are left to other rules.
+
+</details>
+<br/>
+
 ## redundantBreak
 
 Remove redundant `break` in switch case.
@@ -2753,6 +3199,29 @@ which are called immediately.
 - }()
 + lazy var bar = Bar(baaz: baaz, quux: quux)
 ```
+
+</details>
+<br/>
+
+## redundantCompactMap
+
+Replace `compactMap` with `map` when the transform returns non-optional values.
+
+<details>
+<summary>Examples</summary>
+
+```diff
+  func name(for value: Value) -> String { ... }
+- let names = values.compactMap { name(for: $0) }
++ let names = values.map { name(for: $0) }
+- let names = values.compactMap(name(for:))
++ let names = values.map(name(for:))
+- let names = values.compactMap(name)
++ let names = values.map(name)
+```
+
+Uses project-indexed return types when available, otherwise declarations in the current file.
+Transforms with optional or unresolved results are preserved.
 
 </details>
 <br/>
@@ -3156,6 +3625,10 @@ Option | Description
 
 Replace forwarding overloads with default arguments.
 
+Option | Description
+--- | ---
+`--overload-visibility` | Remove redundant overloads at or below this visibility threshold: "public", "package", "internal" (default) or "file"
+
 <details>
 <summary>Examples</summary>
 
@@ -3329,7 +3802,7 @@ Insert/remove explicit `self` where applicable.
 Option | Description
 --- | ---
 `--self` | Explicit self: "insert", "remove" (default) or "init-only"
-`--self-required` | Comma-delimited list of functions / types with @autoclosure arguments
+`--self-required` | Comma-delimited list of functions / types with @autoclosure arguments or where self is required in the type body. Supports * wildcards
 
 <details>
 <summary>Examples</summary>
@@ -3347,9 +3820,9 @@ Option | Description
 ```
 
 In the rare case of functions with `@autoclosure` arguments, `self` may be
-required at the call site, but SwiftFormat is unable to detect this
-automatically. You can use the `--self-required` command-line option to specify
-a list of such methods, and the `redundantSelf` rule will then ignore them.
+required at the call site. SwiftFormat detects project-defined functions when
+project indexing is available. You can use the `--self-required` command-line
+option to specify external or otherwise unavailable methods that should be ignored.
 
 An example of such a method is the `expect()` function in the Nimble unit
 testing framework (https://github.com/Quick/Nimble), which is common enough that
@@ -3359,6 +3832,10 @@ The default `--self-required` list includes the `Logger` methods `notice`,
 `info`, `debug`, `error`, `warning`, `fault`, `log`, `trace`, and `critical`,
 preserving `self` in their string interpolations. Names passed to
 `--self-required` extend this list without replacing the defaults.
+
+`--self-required` also accepts type names, which preserve `self` within that
+type and its extensions (e.g. for `@dynamicMemberLookup` types declared in
+another module). Names can include `*` wildcards.
 
 There is also an option to always use explicit `self` but *only* inside `init`,
 by using `--self init-only`:
@@ -3391,6 +3868,9 @@ Remove redundant explicit Sendable conformance from non-public structs and enums
       let id: String
   }
 ```
+
+The conformance is kept if the type conforms to a protocol that inherits from `Sendable`
+(like `Error`) in another file. This uses the project index when available.
 
 </details>
 <br/>
@@ -3485,6 +3965,64 @@ Remove redundant SwiftUI Group wrapper views in favor of @ViewBuilder.
 </details>
 <br/>
 
+## redundantSwiftUIViewMainActor
+
+Remove redundant @MainActor attributes from types that conform to SwiftUI.View.
+
+<details>
+<summary>Examples</summary>
+
+Requires Swift 6.0 or later, using the SwiftUI SDK from Xcode 16 or later.
+Only direct `View` conformances on a type declaration are considered.
+
+```diff
+- @MainActor
+  struct FooView: View {
+      var body: some View { Text("Hello") }
+  }
+
+- @MainActor struct BarView: View {
++ struct BarView: View {
+      var body: some View { Text("World") }
+  }
+```
+
+</details>
+<br/>
+
+## redundantSwiftVersionCheck
+
+Remove `#if swift(...)` and `#if compiler(...)` checks that are always true or always false for the specified `--swift-version` and `--language-mode`.
+
+<details>
+<summary>Examples</summary>
+
+With `--swift-version 5.9` or later:
+
+```diff
+- #if compiler(>=5.9)
+  @Observable
+  final class Model {}
+- #else
+- final class Model: ObservableObject {}
+- #endif
+```
+
+```diff
+- #if compiler(>=5.5) && canImport(_Concurrency)
++ #if canImport(_Concurrency)
+  extension Client {
+      func fetch() async throws -> Data { ... }
+  }
+  #endif
+```
+
+`swift(...)` checks use the language mode. For example, a Swift 6 compiler
+in Swift 5 mode satisfies `swift(>=5.10)` but not `swift(>=6)`.
+
+</details>
+<br/>
+
 ## redundantThrows
 
 Remove redundant `throws` keyword from function declarations that don't throw any errors.
@@ -3539,36 +4077,7 @@ This will cause warnings anywhere the updated method is called with `try`, since
 
 Remove redundant type from variable declarations.
 
-Option | Description
---- | ---
-`--property-types` | Types in property declarations: "explicit", "inferred" or "infer-locals-only" (default)
-
-<details>
-<summary>Examples</summary>
-
-```diff
-  // with --propertytypes inferred
-- let view: UIView = UIView()
-+ let view = UIView()
-
-  // with --propertytypes explicit
-- let view: UIView = UIView()
-+ let view: UIView = .init()
-
-  // with --propertytypes infer-locals-only
-  class Foo {
--     let view: UIView = UIView()
-+     let view: UIView = .init()
-
-      func method() {
--         let view: UIView = UIView()
-+         let view = UIView()
-      }
-  }
-```
-
-</details>
-<br/>
+*Note: redundantType rule is deprecated. Use propertyTypes with --property-types-mode redundant-only instead.*
 
 ## redundantTypedThrows
 
@@ -3640,6 +4149,39 @@ Option | Description
 </details>
 <br/>
 
+## reflowComments
+
+Join the wrapped lines of each paragraph in a comment into a single line.
+
+Option | Description
+--- | ---
+`--reflow-comments` | Comment kinds to reflow (default: `line,block,doc`)
+
+<details>
+<summary>Examples</summary>
+
+`--reflow-comments` chooses which comments are reflowed: `line` (`//`), `block` (`/* */` and `/** */`)
+and `doc` (`///`). Paragraphs, lists, tables, headings, fenced code blocks and comment directives such as
+`MARK:` or `TODO:` keep their line breaks.
+
+```diff
+- /// Returns the number of
+- /// items in the list.
+- ///
+- /// - Parameter filter: Only
+- ///   items matching this
+- ///   filter are counted.
++ /// Returns the number of items in the list.
++ ///
++ /// - Parameter filter: Only items matching this filter are counted.
+  func count(matching filter: Filter) -> Int
+```
+
+Combine with `wrapSingleLineComments` and `--max-width` to rewrap `//` and `///` comments to the new width.
+
+</details>
+<br/>
+
 ## repeatedGuard
 
 Merge consecutive guard statements that have identical bodies.
@@ -3652,6 +4194,27 @@ Merge consecutive guard statements that have identical bodies.
 - guard isEnabled else { return }
 + guard isValid, isEnabled else { return }
 ```
+
+</details>
+<br/>
+
+## residualPrint
+
+Remove `print(...)` and `debugPrint(...)` statements left over from debugging.
+
+<details>
+<summary>Examples</summary>
+
+```diff
+  func loadUser(id: String) async throws -> User {
+      let user = try await api.user(id: id)
+-     print("loaded user:", user)
+      return user
+  }
+```
+
+A `print` that is the only statement in its scope, a `print` at the top level or inside
+an `#if` block, and a `print(_:to:)` call that writes to a stream are left alone.
 
 </details>
 <br/>
@@ -4239,6 +4802,9 @@ Option | Description
 + DispatchQueue.main.async { ... }
 ```
 
+When project indexing is available, labeled closure arguments are converted
+for project-defined function signatures that are known to be unambiguous.
+
 ```diff
 - withAnimation(.spring, {
 -   isVisible = true
@@ -4417,13 +4983,14 @@ Option | Description
 </details>
 <br/>
 
-## unusedPrivateDeclarations
+## unusedDeclarations
 
-Remove unused private and fileprivate declarations.
+Remove unused declarations.
 
 Option | Description
 --- | ---
 `--preserve-decls` | Comma separated list of declaration names to exclude
+`--unused-visibility` | Remove unused declarations at or below this visibility threshold: "public", "package", "internal" or "file" (default)
 
 <details>
 <summary>Examples</summary>
@@ -4434,6 +5001,94 @@ Option | Description
 -     fileprivate var baz = "baz"
       var bar = "bar"
   }
+```
+
+</details>
+<br/>
+
+## unusedPrivateDeclarations
+
+Remove unused private and fileprivate declarations.
+
+*Note: unusedPrivateDeclarations rule is deprecated. Renamed to `unusedDeclarations`.*
+
+## unwrap
+
+Avoid wrapping simple expressions and declaration signatures that fit on a single line.
+
+<details>
+<summary>Examples</summary>
+
+```diff
+- func greet(
+-     name: String
+- ) -> String {
+-     greeting(
+-         for: name
+-     )
++ func greet(name: String) -> String {
++     greeting(for: name)
+  }
+```
+
+```diff
+- extension Array
+-     where Element: Equatable {
++ extension Array where Element: Equatable {
+      var hasEqualEndpoints: Bool {
+          first == last
+      }
+  }
+```
+
+```diff
+- func distance(
+-     to planet: Planet
+- ) -> Planet {
++ func distance(to planet: Planet) -> Planet {
+      ...
+  }
+```
+
+```diff
+- func distance(to planet: AstronomyFoundation.Planet) -> AstronomyFoundation.
+-     Distance
+- {
++ func distance(to planet: AstronomyFoundation.Planet) -> AstronomyFoundation.Distance {
+      ...
+  }
+```
+
+```diff
+- func explore(
+-     planet: Planet =
+-         .earth
+- ) {
++ func explore(planet: Planet = .earth) {
+      ...
+  }
+```
+
+```diff
+- struct SpaceshipView<
+-     Content: View
+- >: View {
++ struct SpaceshipView<Content: View>: View {
+      ...
+  }
+```
+
+```diff
+- solarSystem =
+-     SolarSystem(star: sun)
++ solarSystem = SolarSystem(star: sun)
+```
+
+```diff
+- let distance = planet.distance(
+-     to: sun
+- )
++ let distance = planet.distance(to: sun)
 ```
 
 </details>
@@ -4915,6 +5570,39 @@ Wrap the bodies of inline loop statements onto a new line.
 + while let foo = bar.next() {
 +     print(foo)
 + }
+```
+
+</details>
+<br/>
+
+## wrapMultilineBodies
+
+Wrap inline portions of multiline statement, declaration, closure and switch case bodies onto their own lines.
+
+<details>
+<summary>Examples</summary>
+
+```diff
+- if foo { bar()
++ if foo {
++     bar()
+      baz()
+  }
+```
+
+```diff
+- values.map { value in bar(value)
++ values.map { value in
++     bar(value)
+      baz(value)
+  }
+```
+
+```diff
+- case .foo: bar()
++ case .foo:
++     bar()
+      baz()
 ```
 
 </details>

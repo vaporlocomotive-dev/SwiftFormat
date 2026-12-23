@@ -10,6 +10,17 @@ import XCTest
 @testable import SwiftFormat
 
 final class OptionDescriptorTests: XCTestCase {
+    func testInitializerTypeMinLength() throws {
+        var options = FormatOptions.default
+        XCTAssertEqual(options.initTypeMinLength, 5)
+        try Descriptors.initTypeMinLength.toOptions("7", &options)
+        XCTAssertEqual(options.initTypeMinLength, 7)
+        XCTAssertEqual(Descriptors.initTypeMinLength.fromOptions(options), "7")
+        try Descriptors.initTypeMinLength.toOptions("0", &options)
+        XCTAssertEqual(options.initTypeMinLength, 0)
+        XCTAssertThrowsError(try Descriptors.initTypeMinLength.toOptions("true", &options))
+    }
+
     func testWrapClosureBodiesList() throws {
         var options = FormatOptions.default
         XCTAssertEqual(options.wrapClosureBodies, ["Task", "Task.detached"])
@@ -393,6 +404,59 @@ final class OptionDescriptorTests: XCTestCase {
         XCTAssertNoThrow(try descriptor.toOptions(argument, &options))
     }
 
+    func testPreservedPropertyTypesArgumentsExtendDefaults() throws {
+        for descriptor in [Descriptors.preservedPropertyTypes, Descriptors.preservedSymbols] {
+            var options = FormatOptions()
+            try descriptor.toOptions("Foo,Package,Foo", &options)
+            XCTAssertEqual(options.preservedPropertyTypes, ["Package", "Foo"])
+            XCTAssertEqual(descriptor.fromOptions(options), "Foo,Package")
+
+            try descriptor.toOptions("Bar", &options)
+            XCTAssertEqual(options.preservedPropertyTypes, ["Package", "Bar"])
+
+            try descriptor.toOptions("", &options)
+            XCTAssertEqual(options.preservedPropertyTypes, ["Package"])
+        }
+    }
+
+    func testBuiltInNamesArePreservedByCustomArguments() throws {
+        let descriptors = [
+            Descriptors.selfRequired, Descriptors.throwCapturing, Descriptors.trailingClosures,
+            Descriptors.neverTrailing, Descriptors.additionalXCTestSymbols, Descriptors.literalForceUnwraps,
+        ]
+        for descriptor in descriptors {
+            let defaults = Set(parseCommaDelimitedList(descriptor.defaultArgument))
+            XCTAssertFalse(defaults.isEmpty)
+            var options = FormatOptions()
+            try descriptor.toOptions("customFunction", &options)
+            XCTAssertEqual(Set(parseCommaDelimitedList(descriptor.fromOptions(options))), defaults.union(["customFunction"]))
+            try descriptor.toOptions("", &options)
+            XCTAssertEqual(Set(parseCommaDelimitedList(descriptor.fromOptions(options))), defaults)
+        }
+    }
+
+    func testProgrammaticOptionsReplaceDefaults() {
+        var options = FormatOptions(
+            selfRequired: ["customFunction"],
+            throwCapturing: ["customFunction"],
+            trailingClosures: ["customFunction"],
+            neverTrailing: ["customFunction"],
+            additionalXCTestSymbols: ["customFunction"],
+            literalForceUnwraps: ["customFunction"]
+        )
+        let keyPaths: [WritableKeyPath<FormatOptions, Set<String>>] = [
+            \.selfRequired, \.throwCapturing, \.trailingClosures, \.neverTrailing, \.additionalXCTestSymbols,
+            \.literalForceUnwraps,
+        ]
+        for keyPath in keyPaths {
+            XCTAssertEqual(options[keyPath: keyPath], ["customFunction"])
+            options[keyPath: keyPath] = ["otherFunction"]
+            XCTAssertEqual(options[keyPath: keyPath], ["otherFunction"])
+            options[keyPath: keyPath].removeAll()
+            XCTAssertTrue(options[keyPath: keyPath].isEmpty)
+        }
+    }
+
     func testSelfRequiredArgumentExtendsDefaults() throws {
         var options = FormatOptions()
         try Descriptors.selfRequired.toOptions("customLog,notice", &options)
@@ -417,42 +481,53 @@ final class OptionDescriptorTests: XCTestCase {
         XCTAssertNoThrow(try Descriptors.preferFileMacro.toOptions(argument, &options))
     }
 
-    func testTypoVisibilityAcceptsSupportedVisibilityThresholds() throws {
-        let descriptor = Descriptors.typoVisibility
-        XCTAssertEqual(descriptor.defaultArgument, "fileprivate")
-        XCTAssertEqual(descriptor.validArguments, ["public", "package", "internal", "fileprivate", "private"])
-
-        var options: FormatOptions = .default
-        try descriptor.toOptions("public", &options)
-        XCTAssertEqual(options.typoVisibility, .public)
-        try descriptor.toOptions("fileprivate", &options)
-        XCTAssertEqual(options.typoVisibility, .fileprivate)
-        try descriptor.toOptions("private", &options)
-        XCTAssertEqual(options.typoVisibility, .private)
+    func testVisibilityThresholdOptions() throws {
+        let descriptors: [(OptionDescriptor, WritableKeyPath<FormatOptions, VisibilityThreshold>, String)] = [
+            (Descriptors.acronymVisibility, \.acronymVisibility, "internal"),
+            (Descriptors.typoVisibility, \.typoVisibility, "file"),
+            (Descriptors.overloadVisibility, \.overloadVisibility, "internal"),
+            (Descriptors.unusedVisibility, \.unusedVisibility, "file"),
+        ]
+        let thresholds: [(String, VisibilityThreshold)] = [
+            ("public", .public), ("package", .package), ("internal", .internal), ("file", .file),
+        ]
+        for (descriptor, keyPath, defaultArgument) in descriptors {
+            XCTAssertEqual(descriptor.defaultArgument, defaultArgument, descriptor.argumentName)
+            XCTAssertEqual(descriptor.validArguments, thresholds.map(\.0), descriptor.argumentName)
+            for (argument, visibility) in thresholds {
+                var options = FormatOptions.default
+                try descriptor.toOptions(argument, &options)
+                XCTAssertEqual(options[keyPath: keyPath], visibility, descriptor.argumentName)
+                XCTAssertEqual(descriptor.fromOptions(options), argument, descriptor.argumentName)
+            }
+            for argument in ["private", "fileprivate", "PRIVATE", "FILEPRIVATE"] {
+                var options = FormatOptions.default
+                try descriptor.toOptions(argument, &options)
+                XCTAssertEqual(options[keyPath: keyPath], .file, descriptor.argumentName)
+                XCTAssertEqual(descriptor.fromOptions(options), "file", descriptor.argumentName)
+            }
+            XCTAssertFalse(descriptor.validateArgument("open"), descriptor.argumentName)
+            XCTAssertFalse(descriptor.help.contains("\"private\""), descriptor.argumentName)
+            XCTAssertFalse(descriptor.help.contains("\"fileprivate\""), descriptor.argumentName)
+        }
     }
 
-    func testAcronymVisibilityAcceptsSupportedVisibilityThresholds() throws {
-        let descriptor = Descriptors.acronymVisibility
-        XCTAssertEqual(descriptor.defaultArgument, "internal")
-        XCTAssertEqual(descriptor.validArguments, ["public", "package", "internal", "fileprivate", "private"])
-
-        var options: FormatOptions = .default
-        try descriptor.toOptions("public", &options)
-        XCTAssertEqual(options.acronymVisibility, .public)
-        try descriptor.toOptions("fileprivate", &options)
-        XCTAssertEqual(options.acronymVisibility, .fileprivate)
-        try descriptor.toOptions("private", &options)
-        XCTAssertEqual(options.acronymVisibility, .private)
+    func testVisibilityThresholdIncludesPrivateAndFileprivate() {
+        for threshold in VisibilityThreshold.allCases {
+            XCTAssertTrue(threshold.includes(.private))
+            XCTAssertTrue(threshold.includes(.fileprivate))
+        }
+        XCTAssertFalse(VisibilityThreshold.file.includes(.internal))
+        XCTAssertFalse(VisibilityThreshold.public.includes(.open))
     }
 
-    func testAcronymVisibilityRejectsOpenVisibility() {
-        XCTAssertFalse(Descriptors.acronymVisibility.validateArgument("open"))
-    }
-
-    func testTypoVisibilityRejectsUnsupportedVisibilityThresholds() {
-        let descriptor = Descriptors.typoVisibility
-        for visibility in ["open"] {
-            XCTAssertFalse(descriptor.validateArgument(visibility))
+    func testTestCaseAccessControlRetainsSwiftVisibilityOptions() throws {
+        let descriptor = Descriptors.testCaseAccessControl
+        XCTAssertEqual(descriptor.validArguments, Visibility.allCases.map(\.rawValue))
+        for visibility in Visibility.allCases {
+            var options = FormatOptions.default
+            try descriptor.toOptions(visibility.rawValue, &options)
+            XCTAssertEqual(options.testCaseAccessControl, visibility)
         }
     }
 

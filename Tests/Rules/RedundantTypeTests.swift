@@ -10,6 +10,56 @@ import XCTest
 @testable import SwiftFormat
 
 final class RedundantTypeTests: XCTestCase {
+    func testExplicitStaticMemberQualifierPolicy() {
+        let input = """
+        var value: LongBar = LongBar.value
+        """
+        let output = """
+        var value: LongBar = .value
+        """
+        testFormatting(for: input, output, rule: .redundantType,
+                       options: FormatOptions(propertyTypes: .explicit))
+        testFormatting(for: input, output, rule: .redundantType,
+                       options: FormatOptions(initTypes: .always, propertyTypes: .explicit))
+    }
+
+    func testExplicitQualifierPolicy() {
+        let input = """
+        var value: LongBar = LongBar()
+        """
+        let contextual = """
+        var value: LongBar = .init()
+        """
+        testFormatting(for: input, rule: .redundantType,
+                       options: FormatOptions(initTypes: .always, propertyTypes: .explicit))
+        testFormatting(for: input, contextual, rule: .redundantType,
+                       options: FormatOptions(propertyTypes: .explicit))
+    }
+
+    func testPreservesShortConstructorNamesByDefault() {
+        let input = """
+        var value: Tiny = Tiny()
+        """
+        let shortened = """
+        var value: Tiny = .init()
+        """
+        testFormatting(for: input, rule: .redundantType,
+                       options: FormatOptions(propertyTypes: .explicit))
+        testFormatting(for: input, shortened, rule: .redundantType,
+                       options: FormatOptions(initTypeMinLength: 4, propertyTypes: .explicit))
+    }
+
+    func testExplicitQualifiersWithInferredAnnotations() {
+        let input = """
+        var value: LongBar = LongBar()
+        """
+        let output = """
+        var value = LongBar()
+        """
+        testFormatting(for: input, output, rule: .redundantType,
+                       options: FormatOptions(initTypes: .always, propertyTypes: .inferred))
+    }
+
     func testVarRedundantTypeRemoval() {
         let input = """
         var view: UIView = UIView()
@@ -206,14 +256,14 @@ final class RedundantTypeTests: XCTestCase {
         """
         let options = FormatOptions(propertyTypes: .inferred)
         testFormatting(for: input, rule: .redundantType,
-                       options: options, exclude: [.void])
+                       options: options)
     }
 
     func testNoRemoveRedundantTypeIfVoid3() {
         let input = """
         let foo: [Void] = [Void]()
         """
-        let options = FormatOptions(propertyTypes: .inferred)
+        let options = FormatOptions(initTypes: .always, propertyTypes: .inferred)
         testFormatting(for: input, rule: .redundantType, options: options)
     }
 
@@ -221,7 +271,7 @@ final class RedundantTypeTests: XCTestCase {
         let input = """
         let foo: Array<Void> = Array<Void>()
         """
-        let options = FormatOptions(propertyTypes: .inferred)
+        let options = FormatOptions(initTypes: .always, propertyTypes: .inferred)
         testFormatting(for: input, rule: .redundantType,
                        options: options, exclude: [.typeSugar])
     }
@@ -359,8 +409,8 @@ final class RedundantTypeTests: XCTestCase {
             .init("bar")
         }
         """
-        let options = FormatOptions(propertyTypes: .explicit, swiftVersion: "5.9")
-        testFormatting(for: input, output, rule: .redundantType, options: options, exclude: [.wrapMultilineConditionalAssignment, .propertyTypes])
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit, swiftVersion: "5.9")
+        testFormatting(for: input, output, rule: .redundantType, options: options, exclude: [.wrapMultilineConditionalAssignment])
     }
 
     func testRedundantTypeWithNestedIfExpression_inferred() {
@@ -437,8 +487,8 @@ final class RedundantTypeTests: XCTestCase {
             .init("quux")
         }
         """
-        let options = FormatOptions(propertyTypes: .explicit, swiftVersion: "5.9")
-        testFormatting(for: input, output, rule: .redundantType, options: options, exclude: [.wrapMultilineConditionalAssignment, .propertyTypes])
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit, swiftVersion: "5.9")
+        testFormatting(for: input, output, rule: .redundantType, options: options, exclude: [.wrapMultilineConditionalAssignment])
     }
 
     func testRedundantTypeWithLiteralsInIfExpression() {
@@ -471,7 +521,7 @@ final class RedundantTypeTests: XCTestCase {
         """
         let options = FormatOptions(propertyTypes: .explicit)
         testFormatting(for: input, output, rule: .redundantType,
-                       options: options, exclude: [.propertyTypes])
+                       options: options)
     }
 
     func testVarRedundantTypeRemovalExplicitType2() {
@@ -483,7 +533,7 @@ final class RedundantTypeTests: XCTestCase {
         """
         let options = FormatOptions(propertyTypes: .explicit)
         testFormatting(for: input, output, rule: .redundantType,
-                       options: options, exclude: [.spaceAroundComments, .propertyTypes])
+                       options: options, exclude: [.spaceAroundComments])
     }
 
     func testLetRedundantGenericTypeRemovalExplicitType() {
@@ -495,7 +545,7 @@ final class RedundantTypeTests: XCTestCase {
         """
         let options = FormatOptions(propertyTypes: .explicit)
         testFormatting(for: input, output, rule: .redundantType,
-                       options: options, exclude: [.propertyTypes])
+                       options: options)
     }
 
     func testLetRedundantGenericTypeRemovalExplicitTypeIfValueOnNextLine() {
@@ -509,7 +559,7 @@ final class RedundantTypeTests: XCTestCase {
         """
         let options = FormatOptions(propertyTypes: .explicit)
         testFormatting(for: input, output, rule: .redundantType,
-                       options: options, exclude: [.trailingSpace, .propertyTypes])
+                       options: options, exclude: [.trailingSpace])
     }
 
     func testVarNonRedundantTypeDoesNothingExplicitType() {
@@ -529,7 +579,7 @@ final class RedundantTypeTests: XCTestCase {
         """
         let options = FormatOptions(propertyTypes: .explicit)
         testFormatting(for: input, output, rule: .redundantType,
-                       options: options, exclude: [.propertyTypes])
+                       options: options)
     }
 
     func testRedundantTypeRemovedIfValueOnNextLineExplicitType() {
@@ -543,7 +593,7 @@ final class RedundantTypeTests: XCTestCase {
         """
         let options = FormatOptions(propertyTypes: .explicit)
         testFormatting(for: input, output, rule: .redundantType,
-                       options: options, exclude: [.propertyTypes])
+                       options: options)
     }
 
     func testRedundantTypeRemovedIfValueOnNextLine2ExplicitType() {
@@ -557,7 +607,7 @@ final class RedundantTypeTests: XCTestCase {
         """
         let options = FormatOptions(propertyTypes: .explicit)
         testFormatting(for: input, output, rule: .redundantType,
-                       options: options, exclude: [.propertyTypes])
+                       options: options)
     }
 
     func testRedundantTypeRemovalWithCommentExplicitType() {
@@ -569,7 +619,7 @@ final class RedundantTypeTests: XCTestCase {
         """
         let options = FormatOptions(propertyTypes: .explicit)
         testFormatting(for: input, output, rule: .redundantType,
-                       options: options, exclude: [.propertyTypes])
+                       options: options)
     }
 
     func testRedundantTypeRemovalWithComment2ExplicitType() {
@@ -581,7 +631,7 @@ final class RedundantTypeTests: XCTestCase {
         """
         let options = FormatOptions(propertyTypes: .explicit)
         testFormatting(for: input, output, rule: .redundantType,
-                       options: options, exclude: [.propertyTypes])
+                       options: options)
     }
 
     func testRedundantTypeRemovalWithStaticMember() {
@@ -603,7 +653,7 @@ final class RedundantTypeTests: XCTestCase {
         """
         let options = FormatOptions(propertyTypes: .explicit)
         testFormatting(for: input, output, rule: .redundantType,
-                       options: options, exclude: [.propertyTypes])
+                       options: options)
     }
 
     func testRedundantTypeRemovalWithStaticFunc() {
@@ -625,7 +675,7 @@ final class RedundantTypeTests: XCTestCase {
         """
         let options = FormatOptions(propertyTypes: .explicit)
         testFormatting(for: input, output, rule: .redundantType,
-                       options: options, exclude: [.propertyTypes])
+                       options: options)
     }
 
     func testRedundantTypeDoesNothingWithChainedMember() {
@@ -633,7 +683,7 @@ final class RedundantTypeTests: XCTestCase {
         let session: URLSession = URLSession.default.makeCopy()
         """
         let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, rule: .redundantType, options: options, exclude: [.propertyTypes])
+        testFormatting(for: input, rule: .redundantType, options: options)
     }
 
     func testRedundantRedundantChainedMemberTypeRemovedOnSwift5_4() {
@@ -645,7 +695,7 @@ final class RedundantTypeTests: XCTestCase {
         """
         let options = FormatOptions(propertyTypes: .explicit, swiftVersion: "5.4")
         testFormatting(for: input, output, rule: .redundantType,
-                       options: options, exclude: [.propertyTypes])
+                       options: options)
     }
 
     func testRedundantTypeDoesNothingWithChainedMember2() {
@@ -653,7 +703,7 @@ final class RedundantTypeTests: XCTestCase {
         let color: UIColor = UIColor.red.withAlphaComponent(0.5)
         """
         let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, rule: .redundantType, options: options, exclude: [.propertyTypes])
+        testFormatting(for: input, rule: .redundantType, options: options)
     }
 
     func testRedundantTypeDoesNothingWithChainedMember3() {
@@ -661,7 +711,7 @@ final class RedundantTypeTests: XCTestCase {
         let url: URL = URL(fileURLWithPath: #file).deletingLastPathComponent()
         """
         let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, rule: .redundantType, options: options, exclude: [.propertyTypes])
+        testFormatting(for: input, rule: .redundantType, options: options)
     }
 
     func testRedundantTypeRemovedWithChainedMemberOnSwift5_4() {
@@ -671,8 +721,8 @@ final class RedundantTypeTests: XCTestCase {
         let output = """
         let url: URL = .init(fileURLWithPath: #file).deletingLastPathComponent()
         """
-        let options = FormatOptions(propertyTypes: .explicit, swiftVersion: "5.4")
-        testFormatting(for: input, output, rule: .redundantType, options: options, exclude: [.propertyTypes])
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit, swiftVersion: "5.4")
+        testFormatting(for: input, output, rule: .redundantType, options: options)
     }
 
     func testRedundantTypeDoesNothingIfLet() {
@@ -680,7 +730,7 @@ final class RedundantTypeTests: XCTestCase {
         if let foo: Foo = Foo() {}
         """
         let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, rule: .redundantType, options: options, exclude: [.propertyTypes])
+        testFormatting(for: input, rule: .redundantType, options: options)
     }
 
     func testRedundantTypeDoesNothingGuardLet() {
@@ -688,7 +738,7 @@ final class RedundantTypeTests: XCTestCase {
         guard let foo: Foo = Foo() else {}
         """
         let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, rule: .redundantType, options: options, exclude: [.propertyTypes])
+        testFormatting(for: input, rule: .redundantType, options: options)
     }
 
     func testRedundantTypeDoesNothingIfLetAfterComma() {
@@ -696,7 +746,7 @@ final class RedundantTypeTests: XCTestCase {
         if check == true, let foo: Foo = Foo() {}
         """
         let options = FormatOptions(propertyTypes: .explicit)
-        testFormatting(for: input, rule: .redundantType, options: options, exclude: [.propertyTypes])
+        testFormatting(for: input, rule: .redundantType, options: options)
     }
 
     func testRedundantTypeWorksAfterIf() {
@@ -708,9 +758,9 @@ final class RedundantTypeTests: XCTestCase {
         if foo {}
         let foo: Foo = .init()
         """
-        let options = FormatOptions(propertyTypes: .explicit)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit)
         testFormatting(for: input, output, rule: .redundantType,
-                       options: options, exclude: [.propertyTypes])
+                       options: options)
     }
 
     func testRedundantTypeIfVoid() {
@@ -722,7 +772,7 @@ final class RedundantTypeTests: XCTestCase {
         """
         let options = FormatOptions(propertyTypes: .explicit)
         testFormatting(for: input, output, rule: .redundantType,
-                       options: options, exclude: [.propertyTypes])
+                       options: options)
     }
 
     func testRedundantTypeWithIntegerLiteralNotMangled() {
@@ -810,9 +860,9 @@ final class RedundantTypeTests: XCTestCase {
         let globalString: String = "foo"
         """
 
-        let options = FormatOptions(propertyTypes: .inferLocalsOnly)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .inferLocalsOnly)
         testFormatting(for: input, output, rule: .redundantType,
-                       options: options, exclude: [.propertyTypes])
+                       options: options)
     }
 
     func testClassWithWhereNotMistakenForLocalScope() {
@@ -922,7 +972,7 @@ final class RedundantTypeTests: XCTestCase {
         """
         let options = FormatOptions(propertyTypes: .explicit)
         testFormatting(for: input, output, rule: .redundantType,
-                       options: options, exclude: [.propertyTypes])
+                       options: options)
     }
 
     func testRedundantTypeExplicitSimplifiesToFloatLiteral() {
@@ -936,7 +986,7 @@ final class RedundantTypeTests: XCTestCase {
         """
         let options = FormatOptions(propertyTypes: .explicit)
         testFormatting(for: input, output, rule: .redundantType,
-                       options: options, exclude: [.propertyTypes])
+                       options: options)
     }
 
     func testRedundantTypeExplicitSimplifiesToStringLiteral() {
@@ -950,7 +1000,7 @@ final class RedundantTypeTests: XCTestCase {
         """
         let options = FormatOptions(propertyTypes: .explicit)
         testFormatting(for: input, output, rule: .redundantType,
-                       options: options, exclude: [.propertyTypes])
+                       options: options)
     }
 
     func testRedundantTypeExplicitDoesNotSimplifyNonLiteralArg() {
@@ -960,9 +1010,9 @@ final class RedundantTypeTests: XCTestCase {
         let output = """
         let a: UInt8 = .init(someVariable)
         """
-        let options = FormatOptions(propertyTypes: .explicit)
+        let options = FormatOptions(initTypeMinLength: 0, propertyTypes: .explicit)
         testFormatting(for: input, output, rule: .redundantType,
-                       options: options, exclude: [.propertyTypes])
+                       options: options)
     }
 
     func testRedundantTypeExplicitDoesNotSimplifyUnknownType() {
@@ -974,7 +1024,7 @@ final class RedundantTypeTests: XCTestCase {
         """
         let options = FormatOptions(propertyTypes: .explicit)
         testFormatting(for: input, output, rule: .redundantType,
-                       options: options, exclude: [.propertyTypes])
+                       options: options)
     }
 
     func testRedundantTypeExplicitIntegerLiteralForFloatType() {
@@ -988,6 +1038,6 @@ final class RedundantTypeTests: XCTestCase {
         """
         let options = FormatOptions(propertyTypes: .explicit)
         testFormatting(for: input, output, rule: .redundantType,
-                       options: options, exclude: [.propertyTypes])
+                       options: options)
     }
 }

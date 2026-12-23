@@ -37,6 +37,7 @@ Table of Contents
     - [Linting](#linting)
     - [Error codes](#error-codes)
     - [Cache](#cache)
+    - [Project indexing](#project-indexing)
     - [Snapshot](#snapshot)
     - [File headers](#file-headers)
     - [Markdown formatting](#markdown-formatting)
@@ -160,7 +161,7 @@ Another option is to include the binary artifactbundle in your `Package.swift`:
 ```swift
 .binaryTarget(
     name: "swiftformat",
-    url: "https://github.com/nicklockwood/SwiftFormat/releases/download/0.64.0/swiftformat-macos.artifactbundle.zip",
+    url: "https://github.com/nicklockwood/SwiftFormat/releases/download/0.64.0/swiftformat.artifactbundle.zip",
     checksum: "CHECKSUM"
 ),
 ``` 
@@ -637,6 +638,9 @@ You can disable rules individually using `--disable` followed by a list of one o
 --enable isEmpty
 ```
 
+The `explicitSelfCapture` rule adds `[self]` when a closure body contains at least two explicit `self` references.
+Use `--explicit-self-capture always` to add the capture for a single reference as well.
+
 If you prefer, you can use multiple `--enable`/`--disable` arguments instead of using commas:
 
 ```bash
@@ -726,6 +730,8 @@ You can specify your project's Swift compiler version using the `--swift-version
 Another option is to add a `.swift-version` file to your project directory. This is a text file that should contain the minimum Swift version supported by your project, and is also supported by some other tools. Any `.swift-version` files always take precedence over the `--swift-version` argument.
 
 Both the `.swift-version` file and the `--swift-version` option in a `.swiftformat` file are applied hierarchically; If you have submodules in your project that use a different Swift version, you can add separate swift version configurations for those directories.
+
+If you don't specify a Swift version in either of these ways, SwiftFormat will use the `swift-tools-version` declared in your `Package.swift` file, if your project has one. SwiftFormat looks for this file in the directory containing each formatted file and in its parent directories, and uses the nearest one, so you don't need to run it from the root of the package. If the package also has version-specific manifests such as `Package@swift-5.9.swift`, the lowest version is used.
 
 Swift language mode
 -------------------
@@ -909,9 +915,35 @@ SwiftFormat uses a cache file to avoid reformatting files that haven't changed. 
 
 By default, the cache is stored in `~/Library/Caches/com.charcoaldesign.swiftformat` on macOS, or `/tmp/com.charcoaldesign.swiftformat` on Linux. Use the command-line option `--cache ignore` to ignore the cached version and re-apply formatting to all files. Alternatively, you can use `--cache clear` to delete the cache (or you can just manually delete the cache file).
 
-The cache is shared between all projects. The file is fairly small, as it only stores the path and size for each file, not the contents. If you do start experiencing slowdown due to the cache growing too large, you might want to consider using a separate cache file for each project.
+The default cache is stored separately for each project. Formatting records are stored in the cache file. Source summaries and query tables used by [project indexing](#project-indexing) are stored in an adjacent `.index-tables` directory, split into partitions so an edit only rebuilds the affected parts of the index. Query tables are loaded only when needed, and body-only edits reuse tables when indexed declarations and references are unchanged. File-local indexes are stored separately in an `.index-files` directory, with one entry per source file. Unchanged caches are not rewritten.
 
-You can specify a custom cache file location by passing a path as the `--cache` option value. For example, you might want to store the cache file inside your project directory. It is fine to check in the cache file if you want to share it between different users of your project, as the paths stored in the cache are relative to the location of the formatted files.
+Older caches are upgraded automatically. The previous `.index` source-summary file is removed after a project index has been successfully migrated. `--cache clear` removes all default cache formats, including their associated directories.
+
+You can specify a custom cache file location by passing a path as the `--cache` option value. For example, `--cache project.cache` stores formatting records in `project.cache`, project indexes in `project.cache.index-tables`, and file-local indexes in `project.cache.index-files`. You might want to store these inside your project directory. Formatting records use relative paths and can be shared between users; project index partitions use absolute paths and are rebuilt when the project moves.
+
+
+Project indexing
+----------------
+
+When formatting files from the command line, SwiftFormat can build an index of declarations in the surrounding project. This gives some rules information about code in other files, without compiling the project or requiring a successful build.
+
+Project indexing is enabled automatically (`--project-index auto`, the default) when an enabled rule uses it. For example, it lets `redundantSelf` recognize members declared in extensions in other files, and lets `trailingClosures` convert labeled closure arguments when a project-defined function signature makes the conversion unambiguous.
+
+SwiftFormat searches upwards from each input for a `Package.swift` file or a directory containing an `.xcodeproj` or `.xcworkspace`. If none is found, it uses the input directory, or the containing directory for a single file. It scans Swift files beneath that root and, for Xcode workspaces, beneath the directories of referenced projects. Hidden files, common build directories, and symbolic-link directories are skipped. Files outside the formatting inputs, including files excluded from formatting, may still be read for indexing. Only the selected formatting inputs are modified; when renaming identifiers, format all affected files together to keep declarations and references consistent.
+
+Swift package modules are identified using the conventional `Sources/<target>` and `Tests/<target>` directory layout. For Xcode projects, SwiftFormat reads target membership from source build phases and synchronized source groups, including membership exceptions. Files shared by multiple targets are handled conservatively: cross-file information must be compatible across the file's targets before it is used.
+
+The index is not a replacement for Swift's type checker. Call resolution is conservative and does not infer arbitrary receiver types. External APIs, inherited members, ambiguous overloads, and declarations whose target membership or visibility cannot be established may still require the workarounds described under [Known issues](#known-issues). Standard-input formatting and the Xcode Source Editor Extension do not build a project index.
+
+Index summaries are stored in the regular [cache](#cache), avoiding repeated parsing of unchanged files. SwiftFormat still discovers and reads project files to validate cached summaries, so indexing adds overhead even when formatting only a few files. Changes to indexed declarations or target membership can also invalidate cached formatting for rules that use project information.
+
+To disable indexing and use only the information available in each file, pass `--project-index disabled`:
+
+```sh
+swiftformat Sources --project-index disabled
+```
+
+Disabling indexing can improve performance for large projects, but removes the cross-file support described above. `--cache ignore` disables caching, not project indexing.
 
 
 Snapshot
@@ -1149,17 +1181,13 @@ Known issues
 
 * The `redundantVoidReturnType` rule can inadvertently alter the type signature for closures, for example in cases where the closure calls a `@discardableResult` function. To solve this you can either fix it on a per-case basis by adding a `// swiftformat:disable:next redundantVoidReturnType` comment directive to disable the rule for a specific call site, or you can add `--closure-void preserve` to your [configuration](#configuration) to disable the rule completely for closures (regular functions or methods aren't affected).
 
-* The `redundantType` rule can introduce ambiguous code in certain cases when using the default mode of `--redundant-type inferred`. This can be worked around by using `--redundant-type explicit`, or by manually removing the redundant type reference on the affected line, or by using the `// swiftformat:disable:next redundantType` comment directive to disable the rule at the call site (or just disable the `redundantType` rule completely).
-
-* If a type initializer or factory method returns an implicitly unwrapped optional value then the `redundantType` rule may remove the explicit type in a situation where it's actually required. To work around this you can either use `--redundant-type explicit`, or use the `// swiftformat:disable:next redundantType` comment directive to disable the rule at the call site (or just disable the `redundantType` rule completely).
+* The `propertyTypes` can introduce ambiguous code in certain cases when using `--property-types inferred`. For affected declarations, use `// swiftformat:disable:next propertyTypes`, or exclude static members and types with `--preserved-property-types`.
 
 * When using the `initCoderUnavailable` rule, if an `init` that is marked as unavailable is overridden elsewhere in the program then it will cause a compilation error. The recommended workaround is to remove the override (which shouldn't affect the program behavior if the init was really unused) or use the `// swiftformat:disable:next initCoderUnavailable` comment directive to disable the rule for the overridden init (or just disable the `initCoderUnavailable` rule completely).
 
 * When using the `extensionAccessControl` rule with the `--extension-acl on-extension` option, if you have public methods defined on an internal type defined in another file, the resultant public extension will no longer compile. The recommended solution is to manually remove the `public` modifier (this won't change the program behavior) or disable the `extensionAccessControl` rule.
 
-* When using the `preferKeyPath` rule, conversion of `compactMap { $0.foo }` to `compactMap(\.foo)` or `flatMap { $0.foo }` to `flatMap(\.foo)` will result in code that fails to compile if `foo` is not an `Optional` property. This is due to a difference in the way that Swift handles type inference for closures vs keyPaths, as discussed [here](https://bugs.swift.org/browse/SR-13347). The recommended workaround is to replace `compactMap()` or `flatMap()` with `map()` in these cases, which will not change the behavior of the code.
-
-* When using the `--self remove` option, the `redundantSelf` rule will remove references to `self` in autoclosure arguments, which may change the meaning of the code, or cause it not to compile. To work around this issue, use the `--self-required` option to provide a comma-delimited list of methods to be excluded from the rule. The `expect()` function from the popular [Nimble](https://github.com/Quick/Nimble) unit testing framework is already excluded by default. If you are using the `--self insert` option then this is not an issue.
+* When using the `--self remove` option, the `redundantSelf` rule preserves required `self` references in autoclosure arguments of project-defined functions when project indexing is available. For external APIs or calls that cannot be resolved from the available project information, it may still remove required `self` references, changing the meaning of the code or causing it not to compile. Use the `--self-required` option to provide a comma-delimited list of methods to be excluded from the rule. The `expect()` function from the popular [Nimble](https://github.com/Quick/Nimble) unit testing framework is already excluded by default. If you are using the `--self insert` option then this is not an issue.
 
 * The `acronyms` rule renames identifiers within each file without resolving references across the project. Renaming declarations visible outside the file can leave references inconsistent or alter references to external APIs. Use `--acronym-visibility fileprivate` to limit declaration renaming to file-local visibility, or exclude affected words with `--preserve-acronyms`.
 
@@ -1167,13 +1195,15 @@ Known issues
 
 * If you assign `SomeClass.self` to a variable and then instantiate an instance of the class using that variable, Swift requires that you use an explicit `.init()`, however, the `redundantInit` rule is not currently capable of detecting this situation in all cases, and may remove the `.init`. To work around this issue, use the `// swiftformat:disable:next redundantInit` comment directive to disable the rule for any affected lines of code (or just disable the `redundantInit` rule completely).
 
-* The `--self insert` option can only recognize locally declared member variables, not ones inherited from superclasses or extensions in other files, so it cannot insert missing `self` references for those. Note that the reverse is not true: `--self remove` should remove *all* redundant `self` references.
+* The `--self insert` option recognizes locally declared members and, when project indexing is available, members declared in the same type or its extensions in other files. It still cannot recognize inherited members or members unavailable to the project index, so it cannot insert missing `self` references for those. Note that the reverse is not true: `--self remove` should remove *all* redundant `self` references.
 
-* The `trailingClosures` rule can generate ambiguous code if a function has multiple optional closure arguments, or if multiple functions have signatures differing only by the name of the closure argument. For this reason, the rule is limited to anonymous closure arguments by default. You can use the `--trailing-closures` and `--never-trailing` arguments to explicitly opt in or out of trailing closure support for specific functions.
+* The `trailingClosures` rule can generate ambiguous code if a function has multiple optional closure arguments, or if multiple functions have signatures differing only by the name of the closure argument. SwiftFormat uses project indexing to convert labeled closure arguments when the call can be resolved to an unambiguous project-defined signature; ambiguous or unresolved calls are not automatically opted in. Calls without project context, including external APIs, remain limited to anonymous closure arguments by default. You can use the `--trailing-closures` and `--never-trailing` arguments to explicitly opt in or out of trailing closure support for specific functions.
 
 * The `isEmpty` rule will convert `count == 0` to `isEmpty` even for types that do not have an `isEmpty` method, such as `NSArray`/`NSDictionary`/etc. Use of Foundation collections in Swift code is pretty rare, but just in case, the rule is disabled by default.
 
-* The `preferForLoop` rule will convert `foo.forEach` to `for item in foo` even for types that do not conform to the `Sequence` protocol and cannot be used with a `for ... in` loop. There are no such types built in, but custom types may have this issue.
+* The `preferForLoop` rule will convert `foo.forEach` to `for item in foo` even for types that do not conform to the `Sequence` protocol and cannot be used with a `for ... in` loop. There are no such types built in, but custom types may have this issue. If `foo` is a local variable, parameter or property declared with an explicit type, and that type declares its own `forEach` method in the project (or in the same file when project indexing is not available), the call is usually left unchanged, but not in every case (for example, not for a type nested in another type). Otherwise you can use `// swiftformat:disable:next preferForLoop` to exclude a specific call.
+
+* The `preferForLoop` rule will convert `[foo, bar].forEach { ... }` to `for item in [foo, bar] { ... }`, but if `foo` and `bar` are implicitly unwrapped optionals, the loop variable will then be optional, which may not compile. The call is left unchanged if an element of the literal is a local variable, parameter or property declared with an explicit implicitly unwrapped type (like `@IBOutlet var label: UILabel!`) in the same file, or a property of the enclosing type declared elsewhere in the project, but not otherwise.
 
 * If a file begins with a comment, the `stripHeaders` rule will remove it if it is followed by a blank line. To avoid this, make sure that the first comment is directly followed by a line of code.
 
@@ -1182,14 +1212,6 @@ Known issues
 * If you have a generic typealias that defines a closure (e.g. `typealias ResultCompletion<T> = (Result<T, Error>) -> Void`) and use this closure as an argument in a generic function (e.g. `func handle<T: Decodable>(_ completion: ResultCompletion<T>)`), the `opaqueGenericParameters` rule may update the function definition to use `some` syntax (e.g. `func handle(_ completion: ResultCompletion<some Decodable>)`). `some` syntax is not permitted in closure parameters, so this will no longer compile. Workarounds include spelling out the closure explicitly in the generic function (instead of using a `typealias`) or disabling the `opaqueGenericParameters` rule (e.g. with `// swiftformat:disable:next opaqueGenericParameters`).
 
 * If compiling for macOS with Xcode 14.0 and configuring SwiftFormat with `--swift-version 5.7`, the `genericExtensions` rule may cause a build failure by updating extensions of the format `extension Collection where Element == Foo` to `extension Collection<Foo>`. This fails to compile for macOS in Xcode 14.0, because the macOS SDK in that version of Xcode [does not include](https://forums.swift.org/t/xcode-14-rc-cannot-specialize-protocol-type/60171) the Swift 5.7 standard library. Workarounds include using `--swift-version 5.6` instead, updating to Xcode 14.1+, or disabling the `genericExtensions` rule (e.g. with `// swiftformat:disable:next genericExtensions`).
-
-* The `propertyTypes` rule can cause a build failure in cases where there are multiple static overloads with the same name but different return types. As a workaround you can rename the overloads to no longer conflict, or exclude the property name with `--preserve-symbols propertyName,otherPropertyName,etc`.
-
-* The `propertyTypes` rule can cause a build failure in cases where the property's type is a protocol / existential like `let shapeStyle: ShapeStyle = .myShapeStyle`, and the value used on the right-hand side is defined in an extension like `extension ShapeStyle where Self == MyShapeStyle { static var myShapeStyle: MyShapeStyle { ... } }`. As a workaround you can use the existential `any` syntax (`let shapeStyle: any ShapeStyle = .myShapeStyle`), which the rule will preserve as-is, or exclude the type name and/or property name with `--preserve-symbols ShapeStyle,myShapeStyle,etc`.
-
-* The `propertyTypes` rule can cause a build failure in cases like `let foo = Foo.bar` where the value is a static member that doesn't return the same type. For example, `let foo: Foo = .bar` would be invalid if the `bar` property was defined as `static var bar: Bar`. As a workaround you can write the name of the type explicitly, like `let foo: Bar = Foo.bar`, or exclude the type name and/or property name with `--preserve-symbols Bar,bar,etc`.
-
-* The `propertyTypes` rule can cause a build failure in cases like `let value = Tools.makeString()` where `Tools` is used as a namespace (e.g. a caseless enum) and `makeString()` is a static factory method that returns a different type (e.g. `String`). The rule converts this to `let value: Tools = .makeString()`, which fails to compile. As a workaround you can write the type explicitly, like `let value: String = Tools.makeString()`, or exclude the type name and/or property name with `--preserve-symbols Tools,makeString,etc`, or use `// swiftformat:disable:next propertyTypes`.
 
 * The `redundantEquatable` rule may incorrectly remove a `==` implementation that intentionally overrides a default `==` provided by another protocol. For example, `Strideable` provides a default `==` implementation derived from `distance(to:)`, and a type may override it with a custom `==`. SwiftFormat handles this case when the `Strideable` conformance is defined in the same file, but it cannot detect conformances in a different file, nor default `==` implementations provided by other protocols. As a workaround you can use the `// swiftformat:disable:next redundantEquatable` comment directive to disable the rule for the affected type (or just disable the `redundantEquatable` rule completely).
 

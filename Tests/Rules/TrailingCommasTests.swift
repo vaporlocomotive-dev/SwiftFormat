@@ -390,7 +390,7 @@ final class TrailingCommasTests: XCTestCase {
             Int
         ]).self
         """
-        testFormatting(for: input, rule: .trailingCommas, exclude: [.propertyTypes])
+        testFormatting(for: input, rule: .trailingCommas)
     }
 
     func testTrailingCommaNotAddedToTypeDeclaration() {
@@ -912,7 +912,7 @@ final class TrailingCommasTests: XCTestCase {
         )
         """
         let options = FormatOptions(trailingCommas: .always, swiftVersion: "6.1")
-        testFormatting(for: input, output, rule: .trailingCommas, options: options, exclude: [.redundantReturn])
+        testFormatting(for: input, output, rule: .trailingCommas, options: options)
     }
 
     func testTrailingCommasAddedToTupleInGenericInitCall() {
@@ -932,7 +932,7 @@ final class TrailingCommasTests: XCTestCase {
         )
         """
         let options = FormatOptions(trailingCommas: .always, swiftVersion: "6.1")
-        testFormatting(for: input, output, rule: .trailingCommas, options: options, exclude: [.redundantReturn, .propertyTypes])
+        testFormatting(for: input, output, rule: .trailingCommas, options: options, exclude: [.propertyTypes])
     }
 
     func testTrailingCommasAddedToParensAroundSingleValue() {
@@ -2548,7 +2548,7 @@ final class TrailingCommasTests: XCTestCase {
         )
         """
         let options = FormatOptions(trailingCommas: .always, swiftVersion: "6.2")
-        testFormatting(for: input, output, rule: .trailingCommas, options: options, exclude: [.redundantReturn])
+        testFormatting(for: input, output, rule: .trailingCommas, options: options)
     }
 
     func testTrailingCommasAddedToTupleInGenericInitCallSwift6_2() {
@@ -2568,7 +2568,7 @@ final class TrailingCommasTests: XCTestCase {
         )
         """
         let options = FormatOptions(trailingCommas: .always, swiftVersion: "6.2")
-        testFormatting(for: input, output, rule: .trailingCommas, options: options, exclude: [.redundantReturn, .propertyTypes])
+        testFormatting(for: input, output, rule: .trailingCommas, options: options, exclude: [.propertyTypes])
     }
 
     func testTrailingCommasAddedToParensAroundSingleValueSwift6_2() {
@@ -2682,7 +2682,7 @@ final class TrailingCommasTests: XCTestCase {
         """
 
         let options = FormatOptions(trailingCommas: .always, swiftVersion: "6.2")
-        testFormatting(for: input, rule: .trailingCommas, options: options, exclude: [.typeSugar, .propertyTypes])
+        testFormatting(for: input, rule: .trailingCommas, options: options, exclude: [.typeSugar])
     }
 
     func testTrailingCommasAddedToTupleTypeInGenericBracketsInSwift6_3() {
@@ -2701,7 +2701,7 @@ final class TrailingCommasTests: XCTestCase {
         """
 
         let options = FormatOptions(trailingCommas: .always, swiftVersion: "6.3")
-        testFormatting(for: input, output, rule: .trailingCommas, options: options, exclude: [.typeSugar, .propertyTypes])
+        testFormatting(for: input, output, rule: .trailingCommas, options: options, exclude: [.typeSugar])
     }
 
     func testTrailingCommasNotAddedToClosureTupleReturnType() {
@@ -2739,7 +2739,7 @@ final class TrailingCommasTests: XCTestCase {
         """
 
         let options = FormatOptions(trailingCommas: .always, swiftVersion: "6.2")
-        testFormatting(for: input, output, rule: .trailingCommas, options: options, exclude: [.typeSugar, .propertyTypes])
+        testFormatting(for: input, output, rule: .trailingCommas, options: options)
     }
 
     func testTrailingCommaInClosureArgsButNotReturnType() {
@@ -2777,7 +2777,7 @@ final class TrailingCommasTests: XCTestCase {
         """
 
         let options = FormatOptions(trailingCommas: .always, swiftVersion: "6.2")
-        testFormatting(for: input, output, rule: .trailingCommas, options: options, exclude: [.typeSugar, .propertyTypes])
+        testFormatting(for: input, output, rule: .trailingCommas, options: options)
     }
 
     func testTrailingCommaNotAddedToClosureReturnTypeWithArgs() {
@@ -2804,7 +2804,7 @@ final class TrailingCommasTests: XCTestCase {
         """
 
         let options = FormatOptions(trailingCommas: .always, swiftVersion: "6.2")
-        testFormatting(for: input, output, rule: .trailingCommas, options: options, exclude: [.typeSugar, .propertyTypes])
+        testFormatting(for: input, output, rule: .trailingCommas, options: options)
     }
 
     func testTrailingCommaNotAddedToClosureReturnTypeWithBareArgs() {
@@ -2818,7 +2818,7 @@ final class TrailingCommasTests: XCTestCase {
         """
 
         let options = FormatOptions(trailingCommas: .always, swiftVersion: "6.2")
-        testFormatting(for: input, rule: .trailingCommas, options: options, exclude: [.typeSugar, .propertyTypes])
+        testFormatting(for: input, rule: .trailingCommas, options: options)
     }
 
     func testTrailingCommasAddedToClosureTupleReturnTypeSwift6_3() {
@@ -2855,7 +2855,7 @@ final class TrailingCommasTests: XCTestCase {
         """
 
         let options = FormatOptions(trailingCommas: .always, swiftVersion: "6.3")
-        testFormatting(for: input, output, rule: .trailingCommas, options: options, exclude: [.typeSugar, .propertyTypes])
+        testFormatting(for: input, output, rule: .trailingCommas, options: options)
     }
 
     func testTrailingCommasAddedToTupleFunctionArgumentInSwift6_2() {
@@ -4014,7 +4014,7 @@ final class TrailingCommasTests: XCTestCase {
     func testNoTrailingCommaAddedToAvailableCheck() {
         let input = """
         if #available(
-            iOS 16.0,
+            iOS 16,
             *
         ) {}
         """
@@ -4025,7 +4025,7 @@ final class TrailingCommasTests: XCTestCase {
     func testNoTrailingCommaAddedToUnavailableCheck() {
         let input = """
         if #unavailable(
-            iOS 16.0,
+            iOS 16,
             *
         ) {}
         """
@@ -4073,12 +4073,47 @@ final class TrailingCommasTests: XCTestCase {
     func testNoTrailingCommaAddedToAvailableCheckWithMultiplePlatforms() {
         let input = """
         if #available(
-            iOS 16.0,
-            macOS 13.0,
+            iOS 16,
+            macOS 13,
             *
         ) {}
         """
         let options = FormatOptions(swiftVersion: "6.2")
         testFormatting(for: input, rule: .trailingCommas, options: options)
+    }
+
+    func testTrailingCommasNotAddedToModifierArguments() {
+        let input = """
+        class Foo {
+            nonisolated(
+                unsafe
+            ) var bar: Bar?
+
+            nonisolated(
+                nonsending
+            ) func baz() async {}
+
+            unowned(
+                unsafe
+            ) let quux: Quux
+
+            private(
+                set
+            ) var corge: Corge?
+        }
+        """
+        let output2 = """
+        class Foo {
+            nonisolated(unsafe) var bar: Bar?
+
+            nonisolated(nonsending) func baz() async {}
+
+            unowned(unsafe) let quux: Quux
+
+            private(set) var corge: Corge?
+        }
+        """
+        let options = FormatOptions(trailingCommas: .always, swiftVersion: "6.2")
+        testFormatting(for: input, [input, output2], rules: [.trailingCommas], options: options)
     }
 }

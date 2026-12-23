@@ -90,6 +90,34 @@ final class WrapSingleLineCommentsTests: XCTestCase {
                        exclude: [.spaceInsideComments, .docComments])
     }
 
+    func testWrapSingleLineCommentWithDoubleSpaceBeforeWrapPoint() {
+        let input = """
+        // a  b cde
+        """
+        let output = """
+        // a
+        // b
+        // cde
+        """
+
+        testFormatting(for: input, output, rule: .wrapSingleLineComments,
+                       options: FormatOptions(maxWidth: 6))
+    }
+
+    func testWrapSingleLineCommentWithDoubleSpaceAfterWrapPoint() {
+        let input = """
+        // a b  cde fgh
+        """
+        let output = """
+        // a b
+        // cde
+        // fgh
+        """
+
+        testFormatting(for: input, output, rule: .wrapSingleLineComments,
+                       options: FormatOptions(maxWidth: 6))
+    }
+
     func testWrapSingleLineCommentWithIndent() {
         let input = """
         func f() {
@@ -106,7 +134,7 @@ final class WrapSingleLineCommentsTests: XCTestCase {
         """
 
         testFormatting(for: input, output, rule: .wrapSingleLineComments,
-                       options: FormatOptions(maxWidth: 14), exclude: [.docComments])
+                       options: FormatOptions(maxWidth: 14))
     }
 
     func testWrapSingleLineCommentAfterCode() {
@@ -133,7 +161,7 @@ final class WrapSingleLineCommentsTests: XCTestCase {
         """
 
         testFormatting(for: input, rule: .wrapSingleLineComments,
-                       options: FormatOptions(maxWidth: 100), exclude: [.docComments])
+                       options: FormatOptions(maxWidth: 100))
     }
 
     func testWrapDocCommentWithLongURL2() {

@@ -60,6 +60,26 @@ public final class Formatter: NSObject {
     /// The options that the formatter was initialized with
     public private(set) var options: FormatOptions
 
+    /// Project-wide information supplied by the command-line formatting session.
+    private let context: FormattingContext
+
+    var currentFileURL: URL? {
+        context.currentFileURL
+    }
+
+    var sourceFileIndex: SourceFileIndex? {
+        context.sourceFileIndexAccess.get()
+    }
+
+    /// Excludes shared project indexing from the per-file rule timeout.
+    var projectIndexRequestStateChanged: ((Bool) -> Void)?
+
+    func projectIndex(requiring features: Set<ProjectContextFeature>) -> ProjectIndex? {
+        projectIndexRequestStateChanged?(true)
+        defer { projectIndexRequestStateChanged?(false) }
+        return context.projectIndexAccess.index(requiring: features)
+    }
+
     /// The token array managed by the formatter (read-only)
     public private(set) var tokens: [Token]
 
@@ -74,6 +94,7 @@ public final class Formatter: NSObject {
         var declarationsAreStale = false
         var imports: (mutationCount: Int, value: [[ImportRange]])?
         var enclosingStringDelimiters: (mutationCount: Int, value: [Int?])?
+        var currentFileProjectIndex: (mutationCount: Int, path: String, value: ProjectIndex)?
     }
 
     /// Whether `parseDeclarations()` would produce the same result for every rule.
@@ -102,15 +123,24 @@ public final class Formatter: NSObject {
     private lazy var containsMultilineStringLiteral = tokens.contains(where: \.isMultilineStringDelimiter)
 
     /// Create a new formatter instance from a token array
-    public init(_ tokens: [Token], options: FormatOptions = FormatOptions(),
-                trackChanges: Bool = false, range: Range<Int>? = nil,
-                logger: Logger? = nil)
+    public convenience init(_ tokens: [Token], options: FormatOptions = FormatOptions(),
+                            trackChanges: Bool = false, range: Range<Int>? = nil,
+                            logger: Logger? = nil)
+    {
+        self.init(tokens, options: options, trackChanges: trackChanges, range: range, logger: logger, context: .empty)
+    }
+
+    init(_ tokens: [Token], options: FormatOptions = FormatOptions(),
+         trackChanges: Bool = false, range: Range<Int>? = nil,
+         logger: Logger? = nil,
+         context: FormattingContext)
     {
         self.tokens = tokens
         self.options = options
         self.trackChanges = trackChanges
         self.range = range
         self.logger = logger
+        self.context = context
 
         // TODO: why is this an NSObject?
         super.init()
@@ -135,6 +165,23 @@ public final class Formatter: NSObject {
     func isEnabled(at index: Int) -> Bool {
         if ruleDisabled || disabled || range?.contains(index) == false {
             return false
+        }
+        return true
+    }
+
+    /// Check a whole edit before applying it, without changing the current enumeration state.
+    func isEnabled(in tokenRange: ClosedRange<Int>) -> Bool {
+        guard !ruleDisabled, range?.contains(tokenRange.lowerBound) != false,
+              range?.contains(tokenRange.upperBound) != false else { return false }
+        guard !directives.isEmpty else { return true }
+
+        let state = (disabled, options, tempOptions)
+        defer { (disabled, options, tempOptions) = state }
+        for (index, token) in zip(tokenRange, tokens[tokenRange]) where index == tokenRange.lowerBound || token.isCommentOrLinebreak {
+            updateEnablement(at: index)
+            if disabled {
+                return false
+            }
         }
         return true
     }
@@ -931,12 +978,14 @@ public extension Formatter {
     @discardableResult
     func insertSpace(_ space: String, at index: AnyIndex) -> Int {
         let index = index.index
-        if token(at: index)?.isSpace == true {
+        if case let .space(current)? = token(at: index) {
             if space.isEmpty {
                 removeToken(at: index)
                 return -1 // Removed 1 token
             }
-            replaceToken(at: index, with: .space(space))
+            if !current.utf8.elementsEqual(space.utf8) {
+                replaceToken(at: index, with: .space(space))
+            }
         } else if !space.isEmpty {
             insert(.space(space), at: index)
             return 1 // Inserted 1 token
@@ -963,8 +1012,14 @@ public extension Formatter {
     /// Indents before the token with the appropriate amount of indentation. Returns difference in tokens.
     @discardableResult
     func wrapLine(before tokenIndex: Int) -> Int {
+        wrapLine(before: tokenIndex, indent: currentIndentForLine(at: tokenIndex))
+    }
+
+    /// Wraps before the token using the specified indentation. Returns difference in tokens.
+    @discardableResult
+    internal func wrapLine(before tokenIndex: Int, indent: String) -> Int {
         var result = 0
-        result += insertSpace(currentIndentForLine(at: tokenIndex), at: tokenIndex)
+        result += insertSpace(indent, at: tokenIndex)
         insertLinebreak(at: tokenIndex)
         result += 1
 

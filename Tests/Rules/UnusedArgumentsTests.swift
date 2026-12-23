@@ -232,7 +232,7 @@ final class UnusedArgumentsTests: XCTestCase {
             return parser
         }
         """
-        testFormatting(for: input, rule: .unusedArguments, exclude: [.redundantVariable, .propertyTypes])
+        testFormatting(for: input, rule: .unusedArguments, exclude: [.redundantVariable])
     }
 
     func testShadowedClosureArgument2() {
@@ -1072,8 +1072,7 @@ final class UnusedArgumentsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .unusedArguments,
-                       exclude: [.braces, .wrapArguments])
+        testFormatting(for: input, output, rule: .unusedArguments, exclude: [.wrapArguments])
     }
 
     func testContentBuilderAnnotationDoesntBreakUnusedArgDetection() {
@@ -1101,8 +1100,7 @@ final class UnusedArgumentsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .unusedArguments,
-                       exclude: [.braces, .wrapArguments])
+        testFormatting(for: input, output, rule: .unusedArguments, exclude: [.wrapArguments])
     }
 
     func testArgumentUsedInDictionaryLiteral() {
@@ -1133,6 +1131,67 @@ final class UnusedArgumentsTests: XCTestCase {
                 print("NOT ONE")
             }
             print(string)
+        }
+        """
+        testFormatting(for: input, rule: .unusedArguments)
+    }
+
+    func testArgumentShadowedInsideIfDefUsedAfterEndif() {
+        let input = """
+        func foo(bar: Bool) -> Bool {
+            #if os(watchOS)
+                let bar = false
+            #endif
+            return bar
+        }
+        """
+        testFormatting(for: input, rule: .unusedArguments)
+    }
+
+    func testArgumentShadowedInsideIfDefUsedInElseBranch() {
+        let input = """
+        func foo(bar: Bool) {
+            #if os(watchOS)
+                let bar = false
+                print(bar)
+            #elseif os(tvOS)
+                print(bar)
+            #else
+                let bar = true
+                print(bar)
+            #endif
+        }
+        """
+        testFormatting(for: input, rule: .unusedArguments)
+    }
+
+    func testArgumentShadowedInsideIfDefAndNotUsedElsewhereIsUnused() {
+        let input = """
+        func foo(bar: Bool) {
+            #if os(watchOS)
+                let bar = false
+                print(bar)
+            #endif
+        }
+        """
+        let output = """
+        func foo(bar _: Bool) {
+            #if os(watchOS)
+                let bar = false
+                print(bar)
+            #endif
+        }
+        """
+        testFormatting(for: input, output, rule: .unusedArguments)
+    }
+
+    func testClosureArgumentShadowedInsideIfDefUsedAfterEndif() {
+        let input = """
+        foo { bar in
+            #if DEBUG
+                let bar = 5
+            #endif
+            print(bar)
         }
         """
         testFormatting(for: input, rule: .unusedArguments)
@@ -1592,7 +1651,7 @@ final class UnusedArgumentsTests: XCTestCase {
         let input = """
         func mapToResponse(_ jsonData: Data) -> Response {
             let jsonData = try! JSONSerialization.jsonObject(with: jsonData, options: []) as! [String: AnyObject]
-            return Response(jsonData)
+            return .init(jsonData)
         }
         """
 
@@ -1854,6 +1913,72 @@ final class UnusedArgumentsTests: XCTestCase {
         }
         """
         testFormatting(for: input, rule: .unusedArguments)
+    }
+
+    func testUsedForLoopLabeledTupleVariables() {
+        let input = """
+        for (key: name, value: (first, last)) in dictionary {
+            print(name, first, last)
+        }
+        """
+        testFormatting(for: input, rule: .unusedArguments)
+    }
+
+    func testUnusedForLoopLabeledTupleVariables() {
+        let input = """
+        for (key: name, value: (first, last)) in dictionary {
+            print(key, value, last)
+        }
+        """
+        let output = """
+        for (key: _, value: (_, last)) in dictionary {
+            print(key, value, last)
+        }
+        """
+        testFormatting(for: input, output, rule: .unusedArguments)
+    }
+
+    func testUsedForLoopLabeledTupleVariablesWithTrailingClosure() {
+        let input = """
+        for (key: name, value: score) in scores.filter { key, value in
+            key.count > value
+        } {
+            print(name, score)
+        }
+        """
+        testFormatting(for: input, rule: .unusedArguments)
+    }
+
+    func testUnusedForLoopLabeledTupleVariableWithTrailingClosure() {
+        let input = """
+        for (key: name, value: score) in scores.filter { key, value in
+            key.count > value
+        } {
+            print(name)
+        }
+        """
+        let output = """
+        for (key: name, value: _) in scores.filter { key, value in
+            key.count > value
+        } {
+            print(name)
+        }
+        """
+        testFormatting(for: input, output, rule: .unusedArguments)
+    }
+
+    func testForLoopTupleVariablesWithTypeAnnotation() {
+        let input = """
+        for (key, value): (String, Int) in dictionary {
+            print(key)
+        }
+        """
+        let output = """
+        for (key, _): (String, Int) in dictionary {
+            print(key)
+        }
+        """
+        testFormatting(for: input, output, rule: .unusedArguments)
     }
 
     func testForLoopVariableAlreadyUnderscore() {
@@ -2130,7 +2255,7 @@ final class UnusedArgumentsTests: XCTestCase {
             print("updated")
         }
         """
-        testFormatting(for: input, rule: .unusedArguments, exclude: [.noExplicitOwnership])
+        testFormatting(for: input, rule: .unusedArguments)
     }
 
     func testArgumentUsedAsLifetimeAttributeTargetNotRemoved() {
@@ -2138,7 +2263,7 @@ final class UnusedArgumentsTests: XCTestCase {
         @_lifetime(dependent: borrow source)
         func overrideLifetime<T: ~Escapable>(_ dependent: inout T, borrowing source: borrowing some ~Copyable) {}
         """
-        testFormatting(for: input, rule: .unusedArguments, exclude: [.noExplicitOwnership])
+        testFormatting(for: input, rule: .unusedArguments)
     }
 
     func testArgumentUsedInLifetimeAttributeAfterOtherAttributesNotRemoved() {
