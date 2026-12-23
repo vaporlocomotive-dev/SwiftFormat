@@ -549,6 +549,371 @@ final class PreferLazyMapTests: XCTestCase {
         testFormatting(for: input, rule: .preferLazyMap)
     }
 
+    func testNoLazyWhenClosureReadsReduceIntoAccumulator() {
+        let input = """
+        [[1, 2]].reduce(into: 0) { total, row in
+            let subtotal = row.map { $0 + total }.reduce(0, +)
+            total += subtotal
+        }
+        """
+        testFormatting(for: input, rule: .preferLazyMap)
+    }
+
+    func testNoLazyWhenReduceIntoHasImplicitReceiver() {
+        let input = """
+        struct Rows: Sequence {
+            let data = [[1, 2]]
+
+            func makeIterator() -> IndexingIterator<[[Int]]> {
+                data.makeIterator()
+            }
+
+            func sum() -> Int {
+                reduce(into: 3) { total, row in
+                    let value = row.map { $0 + total }.reduce(0, +)
+                    total += value
+                }
+            }
+        }
+        """
+        testFormatting(for: input, rule: .preferLazyMap)
+    }
+
+    func testNoLazyWhenReduceIntoCompoundReferenceIsInvoked() {
+        let input = """
+        [[1, 2]].reduce(into:_:)(3) { total, row in
+            let value = row.map { $0 + total }.reduce(0, +)
+            total += value
+        }
+        """
+        testFormatting(for: input, rule: .preferLazyMap)
+    }
+
+    func testNoLazyWhenGroupedReduceIntoCompoundReferenceIsInvoked() {
+        let input = """
+        ([[1, 2]].reduce(into:_:))(3) { total, row in
+            let value = row.map { $0 + total }.reduce(0, +)
+            total += value
+        }
+        """
+        testFormatting(for: input, rule: .preferLazyMap)
+    }
+
+    func testInsertsLazyWhenUnqualifiedReduceOverloadUsesByValueParameter() {
+        let input = """
+        func reduce(into initial: Int, _ combine: (Int, [Int]) -> Int) -> Int {
+            combine(initial, [1, 2])
+        }
+
+        reduce(into: 3) { (offset: Int, row: [Int]) in
+            row.map { $0 + offset }.reduce(0, +)
+        }
+        """
+        let output = """
+        func reduce(into initial: Int, _ combine: (Int, [Int]) -> Int) -> Int {
+            combine(initial, [1, 2])
+        }
+
+        reduce(into: 3) { (offset: Int, row: [Int]) in
+            row.lazy.map { $0 + offset }.reduce(0, +)
+        }
+        """
+        testFormatting(for: input, output, rule: .preferLazyMap)
+    }
+
+    func testNoLazyWhenReduceMethodNameIsEscaped() {
+        let input = """
+        [[1, 2]].`reduce`(into: 3) { total, row in
+            let value = row.map { $0 + total }.reduce(0, +)
+            total += value
+        }
+        """
+        testFormatting(for: input, rule: .preferLazyMap, exclude: [.redundantBackticks])
+    }
+
+    func testNoLazyWhenIntoArgumentLabelIsEscaped() {
+        let input = """
+        [[1, 2]].reduce(`into`: 3) { total, row in
+            let value = row.map { $0 + total }.reduce(0, +)
+            total += value
+        }
+        """
+        testFormatting(for: input, rule: .preferLazyMap, exclude: [.redundantBackticks])
+    }
+
+    func testNoLazyWhenClosureReadsAnnotatedAccumulatorInParenthesizedReduceIntoCall() {
+        let input = """
+        [[1, 2]].reduce(into: 0, { (total: inout Int, row: [Int]) in
+            let subtotal = row.map { $0 + total }.reduce(0, +)
+            total += subtotal
+        })
+        """
+        testFormatting(for: input, rule: .preferLazyMap, exclude: [.trailingClosures])
+    }
+
+    func testNoLazyWhenReduceIntoClosureIsGroupedInParentheses() {
+        let input = """
+        [[1, 2]].reduce(into: 0, ({ total, row in
+            let subtotal = row.map { $0 + total }.reduce(0, +)
+            total += subtotal
+        }))
+        """
+        testFormatting(for: input, rule: .preferLazyMap)
+    }
+
+    func testNoLazyWhenReduceIntoClosureHasFunctionTypeCast() {
+        let input = """
+        [[1, 2]].reduce(into: 0, { total, row in
+            let subtotal = row.map { $0 + total }.reduce(0, +)
+            total += subtotal
+        } as (inout Int, [Int]) -> Void)
+        """
+        testFormatting(for: input, rule: .preferLazyMap)
+    }
+
+    func testNoLazyWhenReduceIntoClosureHasTypealiasCast() {
+        let input = """
+        typealias CombineRows = (inout Int, [Int]) -> Void
+        [[1, 2]].reduce(into: 3, { total, row in
+            let value = row.map { $0 + total }.reduce(0, +)
+            total += value
+        } as CombineRows)
+        """
+        testFormatting(for: input, rule: .preferLazyMap)
+    }
+
+    func testNoLazyWhenTernarySelectsReduceIntoClosure() {
+        let input = """
+        [[1, 2]].reduce(into: 3, first ? { (total: inout Int, row: [Int]) in
+            let value = row.map { $0 + total }.reduce(0, +)
+            total += value
+        } : { total, row in
+            let value = row.map { $0 + total }.reduce(0, +)
+            total += value
+        })
+        """
+        testFormatting(for: input, rule: .preferLazyMap)
+    }
+
+    func testNoLazyWhenNilCoalescingProvidesReduceIntoClosure() {
+        let input = """
+        typealias Reducer = (inout Int, [Int]) -> Void
+        let preferred: Reducer? = nil
+        print([[1, 2]].reduce(into: 3, preferred ?? { total, row in
+            let value = row.map { $0 + total }.reduce(0, +)
+            total += value
+        }))
+        """
+        testFormatting(for: input, rule: .preferLazyMap)
+    }
+
+    func testInsertsLazyWhenReduceIntoArgumentCallsAnotherFunctionWithClosure() {
+        let input = """
+        [[1, 2]].reduce(into: 3, makeReducer({ offset, row in
+            row.map { $0 + offset }.reduce(0, +)
+        }))
+        """
+        let output = """
+        [[1, 2]].reduce(into: 3, makeReducer({ offset, row in
+            row.lazy.map { $0 + offset }.reduce(0, +)
+        }))
+        """
+        testFormatting(for: input, output, rule: .preferLazyMap, exclude: [.trailingClosures])
+    }
+
+    func testInsertsLazyWhenReduceIntoArgumentCallsAnotherFunctionWithTrailingClosure() {
+        let input = """
+        [[1, 2]].reduce(into: 3, makeReducer { offset, row in
+            row.map { $0 + offset }.reduce(0, +)
+        })
+        """
+        let output = """
+        [[1, 2]].reduce(into: 3, makeReducer { offset, row in
+            row.lazy.map { $0 + offset }.reduce(0, +)
+        })
+        """
+        testFormatting(for: input, output, rule: .preferLazyMap)
+    }
+
+    func testNoLazyWhenReduceIntoResultHasFunctionTypeCast() {
+        let input = """
+        [[1, 2]].reduce(into: { $0 }) { accumulator, row in
+            let subtotal = row.map { accumulator($0) }.max() ?? 0
+            accumulator = { $0 + subtotal }
+        } as (Int) -> Int
+        """
+        testFormatting(for: input, rule: .preferLazyMap)
+    }
+
+    func testNoLazyWhenClosureUsesReduceIntoAccumulatorAsDictionaryKey() {
+        let input = """
+        [[1, 2]].reduce(into: 0) { total, row in
+            total += row.map { [total: $0] }.reduce(0) { $0 + $1.count }
+        }
+        """
+        testFormatting(for: input, rule: .preferLazyMap)
+    }
+
+    func testInsertsLazyWhenMapParameterShadowsReduceIntoAccumulator() {
+        let input = """
+        [[1, 2]].reduce(into: 0) { total, row in
+            total += row.map { total in total * 2 }.reduce(0, +)
+        }
+        """
+        let output = """
+        [[1, 2]].reduce(into: 0) { total, row in
+            total += row.lazy.map { total in total * 2 }.reduce(0, +)
+        }
+        """
+        testFormatting(for: input, output, rule: .preferLazyMap)
+    }
+
+    func testInsertsLazyWhenNestedClosureParameterShadowsReduceIntoAccumulator() {
+        let input = """
+        [[1, 2]].reduce(into: 3) { total, row in
+            let value = row.map { element in
+                transform(element) { total in total * 2 }
+            }.reduce(0, +)
+            total += value
+        }
+        """
+        let output = """
+        [[1, 2]].reduce(into: 3) { total, row in
+            let value = row.lazy.map { element in
+                transform(element) { total in total * 2 }
+            }.reduce(0, +)
+            total += value
+        }
+        """
+        testFormatting(for: input, output, rule: .preferLazyMap, exclude: [.wrapMultilineFunctionChains])
+    }
+
+    func testNoLazyWhenNestedClosureReadsReduceIntoAccumulator() {
+        let input = """
+        [[1, 2]].reduce(into: 3) { total, row in
+            let value = row.map { element in
+                transform(element) { transformed in transformed + total }
+            }.reduce(0, +)
+            total += value
+        }
+        """
+        testFormatting(for: input, rule: .preferLazyMap, exclude: [.wrapMultilineFunctionChains])
+    }
+
+    func testNoLazyWhenNestedClosureCaptureInitializerReadsReduceIntoAccumulator() {
+        let input = """
+        [[1, 2]].reduce(into: 3) { total, row in
+            let value = row.map { element in
+                transform(element) { [offset = total] total in total + offset }
+            }.reduce(0, +)
+            total += value
+        }
+        """
+        testFormatting(for: input, rule: .preferLazyMap, exclude: [.wrapMultilineFunctionChains])
+    }
+
+    func testInsertsLazyWhenNestedCaptureBindingShadowsReduceIntoAccumulator() {
+        let input = """
+        [[1, 2]].reduce(into: 3) { total, row in
+            let value = row.map { element in
+                transform(element) { [total = 2] local in local * total }
+            }.reduce(0, +)
+            total += value
+        }
+        """
+        let output = """
+        [[1, 2]].reduce(into: 3) { total, row in
+            let value = row.lazy.map { element in
+                transform(element) { [total = 2] local in local * total }
+            }.reduce(0, +)
+            total += value
+        }
+        """
+        testFormatting(for: input, output, rule: .preferLazyMap, exclude: [.wrapMultilineFunctionChains])
+    }
+
+    func testNoLazyWhenNestedClosureUsesShorthandCaptureOfReduceIntoAccumulator() {
+        let input = """
+        [[1, 2]].reduce(into: 3) { total, row in
+            let value = row.map { element in
+                transform(element) { [total] local in local * total }
+            }.reduce(0, +)
+            total += value
+        }
+        """
+        testFormatting(for: input, rule: .preferLazyMap, exclude: [.wrapMultilineFunctionChains])
+    }
+
+    func testInsertsLazyWhenMapCapturesCopyOfReduceIntoAccumulator() {
+        let input = """
+        [[1, 2]].reduce(into: 0) { total, row in
+            total += row.map { [total] in $0 + total }.reduce(0, +)
+        }
+        """
+        let output = """
+        [[1, 2]].reduce(into: 0) { total, row in
+            total += row.lazy.map { [total] in $0 + total }.reduce(0, +)
+        }
+        """
+        testFormatting(for: input, output, rule: .preferLazyMap)
+    }
+
+    func testInsertsLazyWhenReduceIntoAndMapBothUseShorthandArguments() {
+        let input = """
+        [[1, 2]].reduce(into: 0) {
+            $0 += $1.map { [offset = $0] in $0 + offset }.reduce(0, +)
+        }
+        """
+        let output = """
+        [[1, 2]].reduce(into: 0) {
+            $0 += $1.lazy.map { [offset = $0] in $0 + offset }.reduce(0, +)
+        }
+        """
+        testFormatting(for: input, output, rule: .preferLazyMap)
+    }
+
+    func testInsertsLazyWhenClosureCapturesOnlyReduceIntoElement() {
+        let input = """
+        [[1, 2]].reduce(into: 0) { total, row in
+            total += row.map { $0 + row.count }.reduce(0, +)
+        }
+        """
+        let output = """
+        [[1, 2]].reduce(into: 0) { total, row in
+            total += row.lazy.map { $0 + row.count }.reduce(0, +)
+        }
+        """
+        testFormatting(for: input, output, rule: .preferLazyMap)
+    }
+
+    func testInsertsLazyWhenClosureCapturesOrdinaryReduceAccumulator() {
+        let input = """
+        [[1, 2]].reduce(0) { total, row in
+            total + row.map { $0 + total }.reduce(0, +)
+        }
+        """
+        let output = """
+        [[1, 2]].reduce(0) { total, row in
+            total + row.lazy.map { $0 + total }.reduce(0, +)
+        }
+        """
+        testFormatting(for: input, output, rule: .preferLazyMap)
+    }
+
+    func testInsertsLazyInsideParenthesizedClosureOutsideReduceCall() {
+        let input = """
+        let sum: (Int, [Int]) -> Int = ({ offset, row in
+            row.map { $0 + offset }.reduce(0, +)
+        })
+        """
+        let output = """
+        let sum: (Int, [Int]) -> Int = ({ offset, row in
+            row.lazy.map { $0 + offset }.reduce(0, +)
+        })
+        """
+        testFormatting(for: input, output, rule: .preferLazyMap, exclude: [.redundantParens])
+    }
+
     func testNoLazyWhenClosureCallsNonEscapingClosureParameter() {
         let input = """
         func largest(_ values: [Int], transform: (Int) -> Int) -> Int? {
@@ -643,5 +1008,201 @@ final class PreferLazyMapTests: XCTestCase {
         }
         """
         testFormatting(for: input, output, rule: .preferLazyMap, exclude: [.unusedArguments])
+    }
+
+    func testNoLazyWhenChainIsAwaited() {
+        let input = """
+        func firstLarge(_ stream: AsyncStream<Int>) async -> Int? {
+            await stream.map { $0 * 2 }.first { $0 > 2 }
+        }
+        """
+        testFormatting(for: input, rule: .preferLazyMap)
+    }
+
+    func testNoLazyWhenChainIsTryAwaited() {
+        let input = """
+        func firstLarge(_ stream: AsyncThrowingStream<Int, Error>) async throws -> Int? {
+            try await stream.map { $0 * 2 }.first { $0 > 2 }
+        }
+        """
+        testFormatting(for: input, rule: .preferLazyMap)
+    }
+
+    func testNoLazyWhenAwaitedChainIsWrapped() {
+        let input = """
+        func firstLarge(_ stream: AsyncStream<Int>) async -> Int? {
+            await stream
+                .map { $0 * 2 }
+                .first { $0 > 2 }
+        }
+        """
+        testFormatting(for: input, rule: .preferLazyMap)
+    }
+
+    func testNoLazyWhenAwaitIsHoistedOutOfCall() {
+        let input = """
+        func report(_ stream: AsyncStream<Int>) async {
+            await log(stream.map { $0 * 2 }.first { $0 > 2 })
+        }
+        """
+        testFormatting(for: input, rule: .preferLazyMap)
+    }
+
+    func testNoLazyWhenAwaitIsHoistedOutOfStringInterpolation() {
+        let input = """
+        func report(_ stream: AsyncStream<Int>) async {
+            await log("first: \\(stream.map { $0 * 2 }.first { $0 > 2 } ?? 0)")
+        }
+        """
+        testFormatting(for: input, rule: .preferLazyMap)
+    }
+
+    func testNoLazyWhenAwaitedChainFollowsInfixOperator() {
+        let input = """
+        func total(_ stream: AsyncStream<Int>, offset: Int) async -> Int {
+            await offset + stream.map { $0 * 2 }.reduce(0, +)
+        }
+        """
+        testFormatting(for: input, rule: .preferLazyMap)
+    }
+
+    func testNoLazyWhenChainInitializesAsyncLet() {
+        let input = """
+        func firstLarge(_ stream: AsyncStream<Int>) async -> Int? {
+            async let large = stream.map { $0 * 2 }.first { $0 > 2 }
+            return await large
+        }
+        """
+        testFormatting(for: input, rule: .preferLazyMap)
+    }
+
+    func testInsertsLazyAfterAwaitedStatement() {
+        let input = """
+        func total(_ values: [Int]) async -> Int {
+            await prepare()
+            return values.map { $0 * 2 }.reduce(0, +)
+        }
+        """
+        let output = """
+        func total(_ values: [Int]) async -> Int {
+            await prepare()
+            return values.lazy.map { $0 * 2 }.reduce(0, +)
+        }
+        """
+        testFormatting(for: input, output, rule: .preferLazyMap)
+    }
+
+    func testInsertsLazyAfterAsyncLet() {
+        let input = """
+        func total(_ values: [Int]) async -> Int {
+            async let offset = loadOffset()
+            print(values.map { $0 * 2 }.reduce(0, +))
+            return await offset
+        }
+        """
+        let output = """
+        func total(_ values: [Int]) async -> Int {
+            async let offset = loadOffset()
+            print(values.lazy.map { $0 * 2 }.reduce(0, +))
+            return await offset
+        }
+        """
+        testFormatting(for: input, output, rule: .preferLazyMap)
+    }
+
+    func testInsertsLazyInClosurePassedToAwaitedCall() {
+        let input = """
+        func update(_ values: [Int]) async {
+            await MainActor.run {
+                total = values.map { $0 * 2 }.reduce(0, +)
+            }
+        }
+        """
+        let output = """
+        func update(_ values: [Int]) async {
+            await MainActor.run {
+                total = values.lazy.map { $0 * 2 }.reduce(0, +)
+            }
+        }
+        """
+        testFormatting(for: input, output, rule: .preferLazyMap)
+    }
+
+    func testNoLazyWhenConsumerClosureChangesValueReadByMap() {
+        let input = """
+        func total() -> Int {
+            var offset = 0
+            return [1, 2, 3].map { $0 + offset }.reduce(0) { sum, value in
+                offset += 1
+                return sum + value
+            }
+        }
+        """
+        testFormatting(for: input, rule: .preferLazyMap)
+    }
+
+    func testNoLazyWhenConsumerArgumentUsesValueReadByMap() {
+        let input = """
+        func hasMatch(_ values: [Int], seen: Seen) -> Bool {
+            values.map { seen.adjusted($0) }.contains(where: { seen.record($0) })
+        }
+        """
+        testFormatting(for: input, rule: .preferLazyMap)
+    }
+
+    func testInsertsLazyWhenConsumerDoesNotUseValueReadByMap() {
+        let input = """
+        func total(_ values: [Int], offset: Int) -> Int {
+            values.map { $0 + offset }.reduce(0) { $0 + $1 }
+        }
+        """
+        let output = """
+        func total(_ values: [Int], offset: Int) -> Int {
+            values.lazy.map { $0 + offset }.reduce(0) { $0 + $1 }
+        }
+        """
+        testFormatting(for: input, output, rule: .preferLazyMap)
+    }
+
+    func testNoLazyOnSequencePublisher() {
+        let input = """
+        import Combine
+
+        let a = [1, 2, 3].publisher.map { $0 * 2 }.reduce(0, +)
+        """
+        testFormatting(for: input, rule: .preferLazyMap)
+    }
+
+    func testNoLazyWhenReceiverIsDeclaredAsPublisher() {
+        let input = """
+        import Combine
+
+        let somePublisher: AnyPublisher<Int, Never> = Just(1).eraseToAnyPublisher()
+        let b = somePublisher.map { $0 * 2 }.min()
+        """
+        testFormatting(for: input, rule: .preferLazyMap)
+    }
+
+    func testNoLazyWhenParameterIsDeclaredAsPublisher() {
+        let input = """
+        func doubledMin(_ values: AnyPublisher<Int, Never>) -> some Publisher {
+            values.map { $0 * 2 }.min()
+        }
+        """
+        testFormatting(for: input, rule: .preferLazyMap)
+    }
+
+    func testInsertsLazyWhenReceiverIsDeclaredAsCollection() {
+        let input = """
+        func largest(_ values: [Int], _ ids: Set<Int>, _ counts: [String: Int]) -> Int? {
+            values.map { $0 * 2 }.max() ?? ids.map { $0 * 2 }.max() ?? counts.map { $0.value }.max()
+        }
+        """
+        let output = """
+        func largest(_ values: [Int], _ ids: Set<Int>, _ counts: [String: Int]) -> Int? {
+            values.lazy.map { $0 * 2 }.max() ?? ids.lazy.map { $0 * 2 }.max() ?? counts.lazy.map { $0.value }.max()
+        }
+        """
+        testFormatting(for: input, output, rule: .preferLazyMap)
     }
 }

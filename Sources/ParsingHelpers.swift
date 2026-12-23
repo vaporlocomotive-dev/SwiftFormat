@@ -11,6 +11,24 @@ import Foundation
 // MARK: - shared helper methods
 
 public extension Formatter {
+    /// The ranges of the arguments of availability attributes and conditions, like `@available(...)`
+    internal func availabilityArgumentRanges(for availabilityKeywords: [Token] = [
+        .keyword("@available"), .keyword("@backDeployed"), .keyword("@_backDeploy"),
+        .keyword("@_originallyDefinedIn"), .keyword("@_spi_available"), .keyword("@_specialize"),
+        .keyword("#available"), .keyword("#unavailable"),
+    ]) -> [ClosedRange<Int>] {
+        var ranges = [ClosedRange<Int>]()
+        forEachToken(onlyWhereEnabled: false) { i, token in
+            guard token == .startOfScope("("),
+                  let prevIndex = index(of: .nonSpaceOrCommentOrLinebreak, before: i),
+                  availabilityKeywords.contains(tokens[prevIndex]),
+                  let endOfScope = endOfScope(at: i)
+            else { return }
+            ranges.append(i ... endOfScope)
+        }
+        return ranges
+    }
+
     /// Returns the index of the first token of the line containing the specified index
     func startOfLine(at index: Int, excludingIndent: Bool = false) -> Int {
         var index = min(index, tokens.count)
@@ -444,6 +462,20 @@ extension Formatter {
         return true
     }
 
+    /// Returns true if the paren at the specified index starts the argument of a modifier,
+    /// like the `(set)` in `private(set)` or the `(unsafe)` in `nonisolated(unsafe)`
+    func isStartOfModifierArgument(at index: Int) -> Bool {
+        guard tokens[index] == .startOfScope("("),
+              let prevIndex = self.index(of: .nonSpaceOrCommentOrLinebreak, before: index),
+              isModifier(at: prevIndex),
+              let argumentIndex = self.index(of: .nonSpaceOrCommentOrLinebreak, after: index),
+              ["set", "safe", "unsafe", "nonsending"].contains(tokens[argumentIndex].string)
+        else {
+            return false
+        }
+        return next(.nonSpaceOrCommentOrLinebreak, after: argumentIndex) == .endOfScope(")")
+    }
+
     /// Returns true if the modifiers list for the given declaration contain a
     /// modifier matching the specified predicate
     func modifiersForDeclaration(at index: Int, contains: (Int, String) -> Bool) -> Bool {
@@ -564,7 +596,8 @@ extension Formatter {
     /// Gather declared variable names, starting at index after let/var keyword
     func processDeclaredVariables(at index: inout Int, names: inout Set<String>) {
         processDeclaredVariables(at: &index, names: &names, removeSelfKeyword: nil,
-                                 onlyLocal: false, scopeAllowsImplicitSelfRebinding: false)
+                                 onlyLocal: false, scopeAllowsImplicitSelfRebinding: false,
+                                 selfRequired: options.selfRequired)
     }
 
     /// Returns true if token is inside the return type of a function or subscript
@@ -737,7 +770,7 @@ extension Formatter {
         }
 
         // If the code is in a string, then it could be inside a string interpolation
-        if tokens[startOfScopeIndex] == .startOfScope("\"") || tokens[startOfScopeIndex] == .startOfScope("\"\"\"") {
+        if tokens[startOfScopeIndex].isStringDelimiter {
             return true
         }
 
@@ -750,6 +783,23 @@ extension Formatter {
         isInFunctionBody(of: functionDecl, at: index)
             // String interpolation is a non-throwing autoclosure, so can't use `try`
             && !isInStringInterpolation(at: index)
+            // Errors can't be thrown out of a defer body
+            && !isInDeferBody(at: index)
+    }
+
+    /// Whether or not the given index is within the body of a `defer` statement
+    func isInDeferBody(at index: Int) -> Bool {
+        guard let startOfScopeIndex = startOfScope(at: index) else {
+            return false
+        }
+
+        if tokens[startOfScopeIndex] == .startOfScope("{"),
+           last(.nonSpaceOrCommentOrLinebreak, before: startOfScopeIndex) == .keyword("defer")
+        {
+            return true
+        }
+
+        return isInDeferBody(at: startOfScopeIndex)
     }
 
     /// Whether or not this index the start of scope of a closure literal, eg `{` but not some other type of scope.
@@ -1303,7 +1353,8 @@ extension Formatter {
                     return true
                 }
                 switch nextToken {
-                case .keyword where !nextToken.isMacro, .endOfScope("case"), .endOfScope("default"):
+                case .keyword where !nextToken.isMacro, .endOfScope("case"), .endOfScope("default"),
+                     .endOfScope("#endif"):
                     return true
                 default:
                     return false
@@ -1453,6 +1504,21 @@ extension Formatter {
         }
     }
 
+    /// Include contiguous standalone leading comments in the following statement.
+    func startOfStatementIncludingComments(at index: Int) -> Int {
+        guard self.index(of: .nonSpaceOrCommentOrLinebreak, in: startOfLine(at: index) ..< index) == nil else { return index }
+        var start = index
+        while let linebreak = self.index(of: .linebreak, before: startOfLine(at: start)),
+              let commentEnd = self.index(of: .nonSpace, before: linebreak),
+              tokens[commentEnd].isComment,
+              let commentStart = tokens[commentEnd].isStartOfScope ? commentEnd : startOfScope(at: commentEnd),
+              startOfLine(at: commentStart, excludingIndent: true) == commentStart
+        {
+            start = commentStart
+        }
+        return start
+    }
+
     /// Whether the given index is a `startOfScope("{")` that represents the start of a type body
     func isStartOfTypeBody(at scopeIndex: Int) -> Bool {
         guard tokens[scopeIndex] == .startOfScope("{"),
@@ -1508,13 +1574,29 @@ extension Formatter {
         }
     }
 
-    /// Crude check to detect if code is inside a Result Builder
-    /// Note: this will produce false positives for any init that takes a closure
+    /// Detect whether code may be inside a result builder.
+    /// Uses indexed closure parameters and protocol requirements, otherwise falls back to syntax heuristics.
     func isInResultBuilder(at i: Int) -> Bool {
         var i = i
         while let startIndex = index(before: i, where: {
-            [.startOfScope("{"), .startOfScope(":"), .startOfScope("#if")].contains($0)
+            [.startOfScope("{"), .startOfScope("("), .startOfScope(":"), .startOfScope("#if")].contains($0)
         }) {
+            if tokens[startIndex] == .startOfScope("{"),
+               ["func", "var", "subscript"].contains(lastSignificantKeyword(at: startIndex, excluding: ["where", "throws", "rethrows"]) ?? "") ||
+               last(.nonSpaceOrCommentOrLinebreak, before: startIndex)?.string == "get",
+               let fileURL = currentFileURL,
+               let project = projectIndex(requiring: [.declarations]),
+               project.hasInheritedResultBuilder(at: startIndex, in: self, visibleFrom: fileURL)
+            {
+                return true
+            }
+            if tokens[startIndex] == .startOfScope("{"), isStartOfClosure(at: startIndex),
+               let fileURL = currentFileURL,
+               let project = projectIndex(requiring: [.declarations]),
+               let isBuilder = project.isResultBuilderClosure(at: startIndex, in: self, visibleFrom: fileURL)
+            {
+                return isBuilder
+            }
             guard let prevIndex = index(before: startIndex, where: {
                 !$0.isSpaceOrCommentOrLinebreak && !$0.isEndOfScope
             }) else {
@@ -1533,6 +1615,12 @@ extension Formatter {
                     i = prevIndex
                 }
                 continue
+            }
+
+            if isStartOfClosure(at: startIndex) || isStartOfDeclarationBody(at: startIndex),
+               !scopeBodySupportsResultBuilder(at: startIndex, incompatibleKeywords: ["return"])
+            {
+                return false
             }
 
             if case let .identifier(name) = tokens[prevIndex], name.first?.isUppercase == true {
@@ -1633,7 +1721,7 @@ extension Formatter {
             // After :: (module selector), keywords are ordinary identifiers except for these
             return ["deinit", "init", "subscript"].contains(unescaped)
         }
-        guard !["let", "var"].contains(unescaped) else {
+        guard !["let", "var", "inout"].contains(unescaped) else {
             return true
         }
         return !isArgumentPosition(at: i)
@@ -1676,6 +1764,16 @@ extension Formatter {
             return false
         }
         return next(.nonSpaceOrCommentOrLinebreak, after: i) == .delimiter(":")
+    }
+
+    /// Whether the token at the given index refers to a variable with the given name,
+    /// rather than being a member like `.name` or an argument label like `name:`
+    func isReference(to name: String, at index: Int) -> Bool {
+        guard tokens[index] == .identifier(name),
+              last(.nonSpaceOrCommentOrLinebreak, before: index)?.isOperator(".") != true
+        else { return false }
+
+        return !isLabel(at: index) || startOfScope(at: index).map { tokens[$0] } != .startOfScope("(")
     }
 
     /// Returns true if the token at the specified index is the opening delimiter of a parameter list
@@ -1721,6 +1819,55 @@ extension Formatter {
         default:
             return false
         }
+    }
+
+    /// If the `=` operator at the specified index belongs to a property declaration, enum case raw value,
+    /// or assignment statement that starts on the same line, returns the index of the first token of that
+    /// declaration or statement (including any attributes). These are the assignments that can be aligned
+    /// with the assignments on neighboring lines.
+    func startOfAlignableAssignment(at equalsIndex: Int) -> Int? {
+        // Must be the first `=` in the line, at the same scope as the start of the line
+        let startOfLineIndex = startOfLine(at: equalsIndex, excludingIndent: true)
+        guard index(of: .operator("=", .infix), in: startOfLineIndex ..< equalsIndex + 1) == equalsIndex else {
+            return nil
+        }
+
+        let startIndex: Int
+        if let introducerIndex = index(in: startOfLineIndex ..< equalsIndex, where: {
+            [.keyword("let"), .keyword("var"), .keyword("case")].contains($0)
+        }) {
+            // Exclude conditions like `if let foo = bar` or `if case .foo = bar`
+            startIndex = startOfModifiers(at: introducerIndex, includingAttributes: true)
+            guard startIndex <= startOfLineIndex else {
+                return nil
+            }
+            if tokens[introducerIndex] == .keyword("case") {
+                guard let scopeIndex = startOfScope(at: introducerIndex),
+                      lastSignificantKeyword(at: scopeIndex, excluding: ["where"]) == "enum"
+                else {
+                    return nil
+                }
+            }
+        } else if tokens[startOfLineIndex].isIdentifier {
+            startIndex = startOfLineIndex
+        } else {
+            return nil
+        }
+
+        // Must be a statement in a code block, rather than a default argument
+        // or a condition that continues from the previous line
+        switch currentScope(at: startIndex) {
+        case nil, .startOfScope("{")?, .startOfScope(":")?, .startOfScope("#if")?:
+            break
+        default:
+            return nil
+        }
+        if let prevIndex = index(of: .nonSpaceOrCommentOrLinebreak, before: startIndex),
+           !isEndOfStatement(at: prevIndex)
+        {
+            return nil
+        }
+        return startIndex
     }
 
     /// Parses a type name starting at the given index, of one of the following forms:
@@ -2234,8 +2381,14 @@ extension Formatter {
         if case .endOfScope = token {
             guard let startOfScope = index(of: .startOfScope, before: endIndex) else { return nil }
 
-            let previousExpression = index(of: .nonSpaceOrCommentOrLinebreak, before: startOfScope)
-                .flatMap { parseExpressionRange(endingAt: $0) }
+            let previous = index(of: .nonSpaceOrCommentOrLinebreak, before: startOfScope)
+            // Like the forward parser, keep a call or subscript suffix on the same line as its base.
+            if [.endOfScope(")"), .endOfScope("]"), .endOfScope(">")].contains(token),
+               let previous, !onSameLine(previous, startOfScope)
+            {
+                return startOfScope ... endIndex
+            }
+            let previousExpression = previous.flatMap { parseExpressionRange(endingAt: $0) }
 
             // An `#endif` is only part of an expression if it ends a postfix `#if` block
             if token == .endOfScope("#endif") {
@@ -2566,14 +2719,15 @@ extension Formatter {
     ///
     /// The result is shared between rules until the tokens or a declaration's range change.
     /// Files containing directives are parsed per-rule, since disabled regions are excluded.
-    func parseDeclarations() -> [Declaration] {
+    /// Set `_useForEachToken` to false for read-only queries inside token iteration.
+    func parseDeclarations(_useForEachToken: Bool = true) -> [Declaration] {
         let cacheable = canCacheDeclarations
         if cacheable, !derivedCaches.declarationsAreStale,
            let cached = derivedCaches.declarations, cached.mutationCount == mutationCount
         {
             return cached.value
         }
-        let declarations = parseDeclarations(in: tokens.indices)
+        let declarations = parseDeclarations(in: tokens.indices, _useForEachToken: _useForEachToken)
         if cacheable {
             derivedCaches.declarations = (mutationCount, declarations)
             derivedCaches.declarationsAreStale = false
@@ -2592,7 +2746,7 @@ extension Formatter {
     /// This enables declarations to read the `isEnabled` state from comment directives.
     /// This can be disabled with `_useForEachToken: false` to avoid reentrancy if you
     /// need to call `parseDeclarations` from within an existing `forEachToken` call.
-    private func parseDeclarations(in range: Range<Int>, _useForEachToken: Bool) -> [Declaration] {
+    func parseDeclarations(in range: Range<Int>, _useForEachToken: Bool) -> [Declaration] {
         // A temporary declaration value. We can't create a `DeclarationV2` directly
         // within the `forEachToken` call, since `forEachToken` doesn't support reentrancy.
         struct _Declaration {
@@ -2876,7 +3030,7 @@ extension Formatter {
     }
 
     /// Parses the inner-most type that contains the given index.
-    func parseEnclosingType(containing index: Int) -> TypeDeclaration? {
+    func parseEnclosingType(containing index: Int, declarations: [Declaration]? = nil) -> TypeDeclaration? {
         guard let startOfScope = startOfScope(at: index) else { return nil }
 
         if let typeKeyword = indexOfLastSignificantKeyword(at: startOfScope, excluding: ["where"]),
@@ -2884,6 +3038,11 @@ extension Formatter {
            let bodyOpenBrace = self.index(of: .startOfScope("{"), after: typeKeyword),
            let endOfScope = endOfScope(at: bodyOpenBrace)
         {
+            if let type = declarations?.declaration(containing: typeKeyword)?.asTypeDeclaration,
+               type.keywordIndex == typeKeyword
+            {
+                return type
+            }
             // When parsing the body, use `_useForEachToken: false` to enable
             // `parseEnclosingType` to be called from within `forEachToken` loops.
             return TypeDeclaration(
@@ -2895,7 +3054,7 @@ extension Formatter {
         }
 
         else {
-            return parseEnclosingType(containing: startOfScope)
+            return parseEnclosingType(containing: startOfScope, declarations: declarations)
         }
     }
 
@@ -2986,9 +3145,11 @@ extension Formatter {
         return startOfGetter ... endOfGetter
     }
 
-    /// Whether the body of the scope at the given index would behave the same if a
-    /// result builder attribute like `@ViewBuilder` was applied to the declaration.
-    func scopeBodySupportsResultBuilder(at startOfScopeIndex: Int) -> Bool {
+    /// Whether a scope body supports a result builder, ignoring nested closures and declarations.
+    func scopeBodySupportsResultBuilder(
+        at startOfScopeIndex: Int,
+        incompatibleKeywords: Set<String> = Formatter.resultBuilderIncompatibleKeywords
+    ) -> Bool {
         guard let endOfScopeIndex = endOfScope(at: startOfScopeIndex) else { return false }
 
         // `if` / `switch` branches are built by the result builder, so this walks into them,
@@ -3001,7 +3162,7 @@ extension Formatter {
             {
                 index = endOfNestedScope
             } else if case let .keyword(keyword) = tokens[index],
-                      Formatter.resultBuilderIncompatibleKeywords.contains(keyword)
+                      incompatibleKeywords.contains(keyword)
             {
                 return false
             }
@@ -3442,6 +3603,19 @@ extension Formatter {
             return false
         }
 
+        // A class that's subclassed in another file is a base class, and its members may be used by the subclasses.
+        if typeDecl.keyword == "class",
+           let typeName = typeDecl.fullyQualifiedName,
+           let fileURL = currentFileURL,
+           projectIndex(requiring: [.declarations])?.isClassSubclassed(
+               named: typeName,
+               visibility: effectiveVisibility(of: typeDecl),
+               visibleFrom: fileURL
+           ) == true
+        {
+            return false
+        }
+
         // Don't apply to types with parameterized initializers (not test suites)
         let hasParameterizedInit = typeDecl.body.contains {
             $0.keyword == "init" &&
@@ -3616,7 +3790,7 @@ extension Formatter {
     struct ClosureArguments {
         /// The range of the capture list `[...]` if present
         let captureListRange: ClosedRange<Int>?
-        /// The index of any global actor attribute like `@MainActor`
+        /// The index of the last closure attribute, such as `@MainActor` or `@Sendable`
         let globalActorIndex: Int?
         /// The range of the parameters (either bare identifiers or parenthesized list)
         let parametersRange: ClosedRange<Int>?
@@ -3635,10 +3809,10 @@ extension Formatter {
 
         var currentIndex = closureStartIndex
 
-        // Check for global actor like @MainActor (can appear before capture list)
+        // Closure attributes can appear before the capture list.
         var globalActorIndex: Int?
-        if let nextToken = index(of: .nonSpaceOrCommentOrLinebreak, after: currentIndex),
-           tokens[nextToken].isAttribute
+        while let nextToken = index(of: .nonSpaceOrCommentOrLinebreak, after: currentIndex),
+              tokens[nextToken].isAttribute
         {
             globalActorIndex = nextToken
             currentIndex = nextToken
@@ -3654,10 +3828,9 @@ extension Formatter {
             currentIndex = captureListEnd
         }
 
-        // Check for global actor after capture list (if not found before)
-        if globalActorIndex == nil,
-           let nextToken = index(of: .nonSpaceOrCommentOrLinebreak, after: currentIndex),
-           tokens[nextToken].isAttribute
+        // Closure attributes can also appear after the capture list.
+        while let nextToken = index(of: .nonSpaceOrCommentOrLinebreak, after: currentIndex),
+              tokens[nextToken].isAttribute
         {
             globalActorIndex = nextToken
             currentIndex = nextToken
@@ -3824,6 +3997,22 @@ extension Formatter {
             returnTypeRange: returnTypeRange,
             inKeywordIndex: inKeywordIndex
         )
+    }
+
+    /// The names introduced by a capture list and the expressions evaluated in the outer scope.
+    func parseClosureCaptures(in range: ClosedRange<Int>) -> [(name: String, referenceRange: Range<Int>)] {
+        var captures: [(name: String, referenceRange: Range<Int>)] = []
+        var start = range.lowerBound + 1
+        while start < range.upperBound {
+            let end = index(of: .delimiter(","), in: start ..< range.upperBound) ?? range.upperBound
+            let assignment = index(of: .operator("=", .infix), in: start ..< end)
+            if let name = lastIndex(in: start ..< (assignment ?? end), where: \.isIdentifier) {
+                let referenceRange = assignment.map { $0 + 1 ..< end } ?? (name ..< name + 1)
+                captures.append((tokens[name].unescaped(), referenceRange))
+            }
+            start = end + 1
+        }
+        return captures
     }
 
     /// Get the type of the declaration starting at the index of the declaration keyword
@@ -4202,6 +4391,10 @@ extension Formatter {
         /// A protocol method requirement, or a function with a `@_silgen` attribute, doesn't have a body.
         let bodyRange: ClosedRange<Int>?
 
+        var returnsVoid: Bool {
+            [nil, "Void", "Swift.Void", "()"].contains(returnType?.string)
+        }
+
         /// The full range of this declaration
         var range: ClosedRange<Int> {
             let endIndex = bodyRange?.upperBound
@@ -4234,6 +4427,16 @@ extension Formatter {
 
         /// Any attributes present before the argument, like `@ViewBuilder content: Content`
         var attributes: [String]
+    }
+
+    /// The function whose body starts at the given opening brace.
+    func functionDeclaration(atBody body: Int) -> FunctionDeclaration? {
+        guard let keyword = indexOfLastSignificantKeyword(at: body, excluding: ["throws", "rethrows", "where"]),
+              tokens[keyword] == .keyword("func"),
+              let function = parseFunctionDeclaration(keywordIndex: keyword),
+              function.bodyRange?.lowerBound == body
+        else { return nil }
+        return function
     }
 
     /// Parses the function or function-like declaration (`func`, `subscript`, `init`) at the given keyword index
@@ -4476,7 +4679,8 @@ extension Formatter {
     }
 
     /// Parses the arguments of a function call starting at the given `(` or `{`
-    /// start-of-scope index.
+    /// start-of-scope index. Pass `includeTrailingClosures: false` to parse
+    /// only parenthesized arguments.
     ///
     /// - When `startOfScope` is a `{`, the entire brace scope is returned as a
     ///   single unlabeled argument (a trailing closure with no parentheses),
@@ -4484,11 +4688,13 @@ extension Formatter {
     /// - When `startOfScope` is a `(`, the parenthesized arguments are parsed
     ///   and any trailing closures that immediately follow the `)` are appended
     ///   as additional arguments.
-    func parseFunctionCallArguments(startOfScope: Int, preserveWhitespace: Bool = false) -> [FunctionCallArgument] {
+    func parseFunctionCallArguments(startOfScope: Int, preserveWhitespace: Bool = false,
+                                    includeTrailingClosures: Bool = true) -> [FunctionCallArgument]
+    {
         // Handle calls that are solely a trailing closure with no parentheses,
         // e.g. `filter { $0.isActive }` or `animate { } completion: { }`.
         if tokens[startOfScope] == .startOfScope("{") {
-            guard let endOfClosure = endOfScope(at: startOfScope) else { return [] }
+            guard includeTrailingClosures, let endOfClosure = endOfScope(at: startOfScope) else { return [] }
             let valueRange = startOfScope ... endOfClosure
             var arguments = [FunctionCallArgument(
                 label: nil,
@@ -4585,7 +4791,8 @@ extension Formatter {
 
         // Append any trailing closures that immediately follow the closing paren.
         // A `{` followed by `willSet` or `didSet` is a property observer block, not a closure.
-        if let openBraceIndex = index(of: .nonSpaceOrCommentOrLinebreak, after: endOfScope),
+        if includeTrailingClosures,
+           let openBraceIndex = index(of: .nonSpaceOrCommentOrLinebreak, after: endOfScope),
            tokens[openBraceIndex] == .startOfScope("{"),
            !isPropertyObserverBlock(at: openBraceIndex),
            let endOfClosure = self.endOfScope(at: openBraceIndex)
@@ -4933,6 +5140,29 @@ extension Formatter {
         return conditions
     }
 
+    /// Parses the nonempty label list in a function reference such as `transform(_:)`.
+    /// Calls, including empty argument lists, aren't function references.
+    func parseFunctionReferenceLabels(at openParen: Int) -> [String?]? {
+        guard tokens[openParen] == .startOfScope("("),
+              let closeParen = endOfScope(at: openParen)
+        else { return nil }
+        let significantTokens = tokens[(openParen + 1) ..< closeParen]
+            .filter { !$0.isSpaceOrCommentOrLinebreak }
+        var labels = [String?]()
+        var pendingLabel: Token?
+        for token in significantTokens {
+            if let labelToken = pendingLabel {
+                guard token == .delimiter(":") else { return nil }
+                labels.append(labelToken.string == "_" ? nil : labelToken.string)
+                pendingLabel = nil
+            } else {
+                guard token.isIdentifier || token.isKeyword else { return nil }
+                pendingLabel = token
+            }
+        }
+        return !labels.isEmpty && pendingLabel == nil ? labels : nil
+    }
+
     /// Parses the function identifier before the `(` start of scope token.
     /// Handles `foo(`, `foo?(`, and `foo!(`.
     func parseFunctionIdentifier(beforeStartOfScope startOfScope: Int) -> Int? {
@@ -5148,7 +5378,8 @@ extension String {
 
 extension Formatter {
     func removeUsed(from argNames: inout [String], with associatedData: inout [some Any],
-                    locals: Set<String> = [], in range: CountableRange<Int>)
+                    locals: Set<String> = [], respectingClosureParameterShadowing: Bool = false,
+                    in range: CountableRange<Int>)
     {
         var isDeclaration = false
         var wasDeclaration = false
@@ -5156,6 +5387,9 @@ extension Formatter {
         var isGuard = false
         var locals = locals
         var tempLocals = Set<String>()
+        // Locals at the start of each enclosing `#if` block. A declaration in one branch
+        // isn't visible in the other branches, and may not be visible after the `#endif`.
+        var conditionalCompilationLocals = [Set<String>]()
         func pushLocals() {
             if isDeclaration, isConditional {
                 for name in tempLocals {
@@ -5227,23 +5461,42 @@ extension Formatter {
                 else { fallthrough }
 
                 removeUsed(from: &argNames, with: &associatedData,
-                           locals: locals, in: i + 1 ..< endIndex)
+                           locals: locals, respectingClosureParameterShadowing: respectingClosureParameterShadowing,
+                           in: i + 1 ..< endIndex)
             case .startOfScope("{"):
                 guard let endIndex = endOfScope(at: i) else {
                     return fatalError("Expected }", at: i)
                 }
                 if isStartOfClosure(at: i) {
-                    removeUsed(from: &argNames, with: &associatedData,
-                               locals: locals, in: i + 1 ..< endIndex)
+                    if respectingClosureParameterShadowing, let arguments = parseClosureArguments(at: i) {
+                        // Capture initializers can reference outer bindings before the parameters
+                        // introduce local names inside the closure body.
+                        let captures = arguments.captureListRange.map { parseClosureCaptures(in: $0) } ?? []
+                        for capture in captures {
+                            removeUsed(from: &argNames, with: &associatedData,
+                                       locals: locals, respectingClosureParameterShadowing: true,
+                                       in: capture.referenceRange)
+                        }
+                        let localNames = arguments.argumentIndices.map { tokens[$0].unescaped() } + captures.map(\.name)
+                        removeUsed(from: &argNames, with: &associatedData,
+                                   locals: locals.union(localNames), respectingClosureParameterShadowing: true,
+                                   in: arguments.inKeywordIndex + 1 ..< endIndex)
+                    } else {
+                        removeUsed(from: &argNames, with: &associatedData,
+                                   locals: locals, respectingClosureParameterShadowing: respectingClosureParameterShadowing,
+                                   in: i + 1 ..< endIndex)
+                    }
                 } else if isGuard {
                     removeUsed(from: &argNames, with: &associatedData,
-                               locals: locals, in: i + 1 ..< endIndex)
+                               locals: locals, respectingClosureParameterShadowing: respectingClosureParameterShadowing,
+                               in: i + 1 ..< endIndex)
                     pushLocals()
                 } else {
                     let prevLocals = locals
                     pushLocals()
                     removeUsed(from: &argNames, with: &associatedData,
-                               locals: locals, in: i + 1 ..< endIndex)
+                               locals: locals, respectingClosureParameterShadowing: respectingClosureParameterShadowing,
+                               in: i + 1 ..< endIndex)
                     locals = prevLocals
                 }
 
@@ -5259,7 +5512,8 @@ extension Formatter {
                                       at: colonIndex)
                 }
                 removeUsed(from: &argNames, with: &associatedData,
-                           locals: locals, in: i + 1 ..< endIndex)
+                           locals: locals, respectingClosureParameterShadowing: respectingClosureParameterShadowing,
+                           in: i + 1 ..< endIndex)
                 i = endIndex - 1
             case .operator("=", .infix), .delimiter(":"), .startOfScope(":"),
                  .keyword("in"), .keyword("where"):
@@ -5284,6 +5538,15 @@ extension Formatter {
             case .delimiter(";"):
                 pushLocals()
                 wasDeclaration = false
+            case .startOfScope("#if"):
+                pushLocals()
+                conditionalCompilationLocals.append(locals)
+            case .keyword("#elseif"), .keyword("#else"):
+                pushLocals()
+                locals = conditionalCompilationLocals.last ?? locals
+            case .endOfScope("#endif"):
+                pushLocals()
+                locals = conditionalCompilationLocals.popLast() ?? locals
             default:
                 break
             }
@@ -5293,6 +5556,16 @@ extension Formatter {
 }
 
 extension Formatter {
+    /// The trailing while of a repeat loop has no body of its own.
+    func isRepeatWhileCondition(at index: Int) -> Bool {
+        guard tokens[index] == .keyword("while"),
+              let end = self.index(of: .nonSpaceOrCommentOrLinebreak, before: index),
+              tokens[end] == .endOfScope("}"),
+              let start = startOfScope(at: end)
+        else { return false }
+        return last(.nonSpaceOrCommentOrLinebreak, before: start) == .keyword("repeat")
+    }
+
     /// Returns the first token of a for loop pattern, skipping iteration effects.
     func startOfForLoopPattern(after index: Int) -> Int? {
         guard let nextIndex = self.index(of: .nonSpaceOrCommentOrLinebreak, after: index) else {
@@ -5319,5 +5592,906 @@ extension Formatter {
             return startOfForLoopBody(after: endOfClosure)
         }
         return startOfBody
+    }
+}
+
+extension Formatter {
+    struct ExplicitBindingType {
+        var type: String
+        var scope: AutoUpdatingRange?
+    }
+
+    /// Only use unambiguous, explicitly typed bindings. Unknown and shadowed names
+    /// are deliberately left alone rather than guessing their types.
+    func explicitBindingTypes() -> [String: [ExplicitBindingType]] {
+        var types = [String: [ExplicitBindingType]]()
+        var genericNames = Set<String>()
+        parseDeclarations().forEachRecursiveDeclaration { declaration in
+            if let range = declaration.asTypeDeclaration?.genericParameters?.range {
+                genericNames.formUnion(tokens[range].filter(\.isIdentifier).map(\.string))
+            }
+        }
+        forEachToken { i, token in
+            if token == .keyword("let") || token == .keyword("var") {
+                let property = parsePropertyDeclaration(atIntroducerIndex: i)
+                let names = namesInDeclaration(at: i) ?? []
+                let scope = startOfScope(at: i).flatMap { start in
+                    endOfScope(at: start).map { AutoUpdatingRange(range: start ... $0, formatter: self) }
+                }
+                for name in names {
+                    types[name, default: []].append(.init(
+                        type: names.count == 1 ? property?.type?.string ?? "" : "",
+                        scope: scope
+                    ))
+                }
+            } else if token.isFunctionDeclarationKeyword,
+                      let function = parseFunctionDeclaration(keywordIndex: i)
+            {
+                if let range = function.genericParameterRange {
+                    genericNames.formUnion(tokens[range].filter(\.isIdentifier).map(\.string))
+                }
+                for argument in function.arguments {
+                    if let name = argument.internalLabel {
+                        types[name, default: []].append(.init(
+                            type: function.genericParameterRange == nil && function.bodyRange != nil ? argument.type.string : "",
+                            scope: function.bodyRange.map { AutoUpdatingRange(range: $0, formatter: self) }
+                        ))
+                    }
+                }
+            } else if token == .keyword("for"),
+                      let patternStart = startOfForLoopPattern(after: i),
+                      let end = index(of: .keyword("in"), after: i)
+            {
+                for token in tokens[patternStart ..< end] where token.isIdentifier {
+                    types[token.string, default: []].append(.init(type: ""))
+                }
+            } else if token == .startOfScope("{"), isStartOfClosure(at: i),
+                      let arguments = parseClosureArguments(at: i)
+            {
+                for argument in arguments.argumentIndices {
+                    types[tokens[argument].string, default: []].append(.init(type: ""))
+                }
+                if let captures = arguments.captureListRange {
+                    for token in tokens[captures] where token.isIdentifier {
+                        types[token.string, default: []].append(.init(type: ""))
+                    }
+                }
+            }
+        }
+        return types.mapValues { values in
+            values.map { value in
+                var value = value
+                if tokenize(value.type).contains(where: { $0.isIdentifier && genericNames.contains($0.string) }) {
+                    value.type = ""
+                }
+                return value
+            }
+        }
+    }
+}
+
+extension Formatter {
+    /// Visits expressions whose expected type can be resolved without compiler type checking.
+    func forEachContextualType(allowInferredTypes: Bool, includingInitializers: Bool, includingShorthand: Bool, _ body: (Int, String) -> Void) {
+        let bindings = explicitBindingTypes()
+        var shadowedFunctions = Set(bindings.keys)
+        var genericNames = Set<String>()
+        // The project index excludes private declarations; they may still affect overload resolution here.
+        parseDeclarations().forEachRecursiveDeclaration { declaration in
+            if let range = declaration.asTypeDeclaration?.genericParameters?.range {
+                genericNames.formUnion(tokens[range].filter(\.isIdentifier).map(\.string))
+            }
+            if declaration.keyword == "func",
+               ([declaration] + declaration.parentDeclarations).contains(where: {
+                   $0.visibility() == .private || $0.visibility() == .fileprivate
+               }),
+               let name = declaration.name
+            {
+                shadowedFunctions.insert(name)
+            }
+        }
+        forEach(.keyword("func")) { i, _ in
+            if declarationScope(at: i) == .local,
+               let name = parseFunctionDeclaration(keywordIndex: i)?.name
+            {
+                shadowedFunctions.insert(name)
+            }
+        }
+        let fileURL = currentFileURL ?? URL(fileURLWithPath: "/SwiftFormat/Input.swift")
+        var project: ProjectIndex?
+        func contextIndex() -> ProjectIndex {
+            if let project {
+                return project
+            }
+            let path = fileURL.standardizedFileURL.path
+            let indexed = projectIndex(requiring: [.declarations]).flatMap {
+                $0.files[path]?.moduleIdentifiers.isEmpty == false ? $0 : nil
+            }
+            let result = indexed ?? currentFileProjectIndex(path: path)
+            project = result
+            return result
+        }
+        forEachToken(where: {
+            $0.isIdentifier || (includingShorthand && $0.isOperator(".", .prefix)) ||
+                (includingInitializers && $0 == .startOfScope("["))
+        }) { i, token in
+            guard !token.isIdentifier || bindings[token.string] == nil,
+                  token.isOperator(".", .prefix) || token == .startOfScope("[") ||
+                  next(.nonSpace, after: i)?.isOperator(".") == true ||
+                  (includingInitializers && [Token.startOfScope("("), .startOfScope("<")].contains(next(.nonSpace, after: i) ?? .space(""))),
+                  let previous = self.index(of: .nonSpaceOrCommentOrLinebreak, before: i)
+            else { return }
+            let expectedType: String?
+            switch tokens[previous] {
+            case .keyword("return"):
+                expectedType = staticMemberReturnType(at: i, implicit: false)
+            case .startOfScope("{"):
+                expectedType = staticMemberReturnType(at: i, implicit: true)
+            case .operator("=", .infix):
+                if let keyword = indexOfLastSignificantKeyword(at: previous),
+                   ["let", "var"].contains(tokens[keyword].string),
+                   let property = parsePropertyDeclaration(atIntroducerIndex: keyword),
+                   property.value?.expressionRange.lowerBound == i
+                {
+                    if let declaration = declarationIndexAndScope(at: previous).index,
+                       modifiersForDeclaration(at: declaration, contains: "@Model")
+                    {
+                        return
+                    }
+                    expectedType = property.type?.string
+                } else {
+                    guard allowInferredTypes else { return }
+                    expectedType = staticMemberAssignmentType(
+                        before: previous, bindings: bindings, project: contextIndex, fileURL: fileURL
+                    )
+                }
+            case .startOfScope("("), .delimiter(","), .delimiter(":"):
+                guard allowInferredTypes else { return }
+                expectedType = staticMemberArgumentType(
+                    at: i, project: contextIndex(), fileURL: fileURL, shadowedFunctions: shadowedFunctions
+                )
+            default:
+                return
+            }
+            guard let expectedType,
+                  tokenize(expectedType).first.map({ bindings[$0.string] == nil }) == true,
+                  !tokenize(expectedType).contains(where: { $0.isIdentifier && genericNames.contains($0.string) })
+            else { return }
+            body(i, expectedType)
+        }
+    }
+
+    func staticMemberReturnType(at expression: Int, implicit: Bool) -> String? {
+        var cursor = expression
+        while let scope = startOfScope(at: cursor) {
+            guard !isStartOfClosure(at: scope),
+                  let keyword = indexOfLastSignificantKeyword(at: scope, excluding: ["where", "throws"])
+            else { return nil }
+            if implicit {
+                guard index(of: .nonSpaceOrCommentOrLinebreak, after: scope) == expression,
+                      scopeBodyIsSingleExpression(at: scope)
+                else { return nil }
+            }
+            if tokens[keyword].isFunctionDeclarationKeyword,
+               let function = parseFunctionDeclaration(keywordIndex: keyword),
+               function.bodyRange?.lowerBound == scope
+            {
+                guard function.genericParameterRange == nil,
+                      !modifiersForDeclaration(at: keyword, contains: { _, modifier in modifier.hasPrefix("@") })
+                else { return nil }
+                return function.returnType?.string
+            }
+            if tokens[keyword] == .keyword("var") || tokens[keyword] == .keyword("let"),
+               let property = parsePropertyDeclaration(atIntroducerIndex: keyword),
+               property.body?.scopeRange.lowerBound == scope
+            {
+                guard !modifiersForDeclaration(at: keyword, contains: { _, modifier in modifier.hasPrefix("@") }) else {
+                    return nil
+                }
+                return property.type?.string
+            }
+            // Implicit returns only apply to the immediately enclosing body.
+            // Observers and setters never inherit their enclosing function's result type.
+            if implicit || ["set", "willSet", "didSet"].contains(tokens[keyword].string) {
+                return nil
+            }
+            cursor = scope
+        }
+        return nil
+    }
+
+    func staticMemberBindingType(
+        named name: String, at index: Int, bindings: [String: [ExplicitBindingType]]
+    ) -> String? {
+        guard let matches = bindings[name], matches.count == 1, let binding = matches.first,
+              !binding.type.isEmpty, binding.scope?.range.contains(index) != false
+        else { return nil }
+        return tokenize(binding.type).drop(while: {
+            $0.isSpace || ["inout", "borrowing", "consuming", "sending"].contains($0.string)
+        }).string
+    }
+
+    func staticMemberAssignmentType(
+        before equals: Int, bindings: [String: [ExplicitBindingType]],
+        project: () -> ProjectIndex, fileURL: URL
+    ) -> String? {
+        guard let name = index(of: .nonSpaceOrCommentOrLinebreak, before: equals), tokens[name].isIdentifier else {
+            return nil
+        }
+        if let dot = index(of: .nonSpaceOrCommentOrLinebreak, before: name), tokens[dot].isOperator(".") {
+            guard let receiver = index(of: .nonSpaceOrCommentOrLinebreak, before: dot),
+                  last(.nonSpaceOrCommentOrLinebreak, before: receiver)?.isOperator(".") != true
+            else { return nil }
+            let owner = tokens[receiver] == .identifier("self")
+                ? parseEnclosingType(containing: equals)?.fullyQualifiedName
+                : staticMemberBindingType(named: tokens[receiver].string, at: equals, bindings: bindings)
+            guard let owner else { return nil }
+            let project = project()
+            let properties = project.propertyDeclarations(visibleFrom: fileURL).filter { !$0.isStatic && $0.declaringType == owner && $0.name == tokens[name].string }
+            guard properties.count == 1 else { return nil }
+            return properties.first?.type
+        }
+        // Declarations belong to redundantType / propertyTypes, not this rule.
+        guard let previous = index(of: .nonSpaceOrCommentOrLinebreak, before: name),
+              ![Token.keyword("let"), .keyword("var"), .delimiter(":"), .operator("=", .infix)].contains(tokens[previous])
+        else { return nil }
+        return staticMemberBindingType(named: tokens[name].string, at: equals, bindings: bindings)
+    }
+
+    func staticMemberArgumentType(
+        at expression: Int, project: ProjectIndex, fileURL: URL, shadowedFunctions: Set<String>
+    ) -> String? {
+        guard let scope = startOfScope(at: expression), tokens[scope] == .startOfScope("("),
+              let function = parseFunctionIdentifier(beforeStartOfScope: scope),
+              !shadowedFunctions.contains(tokens[function].string),
+              let receiver = project.functionCallReceiver(at: function, in: self, visibleFrom: fileURL)
+        else { return nil }
+        let arguments = parseFunctionCallArguments(startOfScope: scope)
+        guard let argument = arguments.firstIndex(where: { $0.valueRange.lowerBound == expression }),
+              let resolved = project.resolveFunctionCall(
+                  named: tokens[function].string, receiver: receiver,
+                  argumentLabels: arguments.map(\.label), visibleFrom: fileURL
+              )
+        else { return nil }
+        let types = resolved.matches.compactMap { match -> String? in
+            let parameter = match.parameterIndices[argument]
+            guard let types = match.declaration.argumentTypes, types.indices.contains(parameter) else { return nil }
+            return types[parameter]
+        }
+        guard types.count == resolved.matches.count, Set(types).count == 1 else { return nil }
+        return types.first
+    }
+}
+
+extension Formatter {
+    /// Compares whether or not two types are equivalent
+    func compare(typeStartingAfter j: Int, withTypeStartingAfter i: Int, typeEndIndex: Int)
+        -> (matches: Bool, i: Int, j: Int, wasValue: Bool)
+    {
+        var i = i, j = j, wasValue = false
+
+        while let typeIndex = index(of: .nonSpaceOrCommentOrLinebreak, after: i),
+              typeIndex <= typeEndIndex,
+              let valueIndex = index(of: .nonSpaceOrCommentOrLinebreak, after: j)
+        {
+            let typeToken = tokens[typeIndex]
+            let valueToken = tokens[valueIndex]
+            if !wasValue {
+                switch valueToken {
+                case _ where valueToken.isStringDelimiter, .number,
+                     .identifier("true"), .identifier("false"):
+                    if options.propertyTypes == .explicit {
+                        // We never remove the value in this case, so exit early
+                        return (false, i, j, wasValue)
+                    }
+                    wasValue = true
+                default:
+                    break
+                }
+            }
+            guard typeToken == self.typeToken(forValueToken: valueToken) else {
+                return (false, i, j, wasValue)
+            }
+            // Avoid introducing "inferred to have type 'Void'" warning
+            if options.propertyTypes == .inferred, typeToken == .identifier("Void") ||
+                typeToken == .endOfScope(")") && tokens[i] == .startOfScope("(")
+            {
+                return (false, i, j, wasValue)
+            }
+            i = typeIndex
+            j = valueIndex
+            if tokens[j].isStringDelimiter, let next = endOfScope(at: j) {
+                j = next
+            }
+        }
+        guard i == typeEndIndex else {
+            return (false, i, j, wasValue)
+        }
+
+        // Check for ternary
+        if let endOfExpression = endOfExpression(at: j, upTo: [.operator("?", .infix)]),
+           next(.nonSpaceOrCommentOrLinebreak, after: endOfExpression) == .operator("?", .infix)
+        {
+            return (false, i, j, wasValue)
+        }
+
+        return (true, i, j, wasValue)
+    }
+
+    /// For a type annotation of the form `TypeName<SingleArg>`, returns the indices of
+    /// the base type, the opening `<`, and the generic argument token.
+    /// Returns nil if the type has multiple generic arguments, a complex argument type,
+    /// or no generic argument at all.
+    func singleGenericArgType(afterColon colonIndex: Int, typeEndIndex: Int)
+        -> (baseTypeIndex: Int, openAngle: Int, argTypeIndex: Int)?
+    {
+        guard let baseTypeIndex = index(of: .nonSpaceOrCommentOrLinebreak, after: colonIndex),
+              case .identifier = tokens[baseTypeIndex],
+              let openAngle = index(of: .nonSpaceOrCommentOrLinebreak, after: baseTypeIndex),
+              tokens[openAngle] == .startOfScope("<"),
+              let argTypeIndex = index(of: .nonSpaceOrCommentOrLinebreak, after: openAngle),
+              case .identifier = tokens[argTypeIndex],
+              let closeAngle = index(of: .nonSpaceOrCommentOrLinebreak, after: argTypeIndex),
+              closeAngle == typeEndIndex,
+              tokens[closeAngle] == .endOfScope(">")
+        else {
+            return nil
+        }
+        return (baseTypeIndex, openAngle, argTypeIndex)
+    }
+
+    /// Returns the inferred element type for a homogeneous array literal, or nil if the
+    /// array is empty, contains non-literal elements, or has mixed element types.
+    func inferredArrayLiteralElementType(at index: Int) -> Token? {
+        guard tokens[index] == .startOfScope("["),
+              let endIndex = endOfScope(at: index)
+        else { return nil }
+
+        var elementType: Token? = nil
+        var i = index
+
+        while let nextIndex = self.index(of: .nonSpaceOrCommentOrLinebreak, after: i),
+              nextIndex < endIndex
+        {
+            let token = tokens[nextIndex]
+
+            if token == .delimiter(",") {
+                i = nextIndex
+                continue
+            }
+
+            let inferred = typeToken(forValueToken: token)
+            // typeToken returns the token unchanged for non-literals; skip those
+            guard inferred != token else { return nil }
+
+            if let existing = elementType {
+                if existing != inferred {
+                    return nil
+                }
+            } else {
+                elementType = inferred
+            }
+            i = token.isStringDelimiter ? (endOfScope(at: nextIndex) ?? nextIndex) : nextIndex
+        }
+
+        return elementType
+    }
+
+    /// Returns the equivalent type token for a given value token
+    func typeToken(forValueToken token: Token) -> Token {
+        switch token {
+        case let .number(_, type):
+            switch type {
+            case .decimal:
+                return .identifier("Double")
+            default:
+                return .identifier("Int")
+            }
+        case let .identifier(name):
+            return ["true", "false"].contains(name) ? .identifier("Bool") : .identifier(name)
+        case let token:
+            return token.isStringDelimiter ? .identifier("String") : token
+        }
+    }
+
+    // MARK: - Literal-expressible types
+
+    /// Standard library types known to conform to `ExpressibleByIntegerLiteral`
+    static let integerLiteralTypes: Set<String> = [
+        "Int", "Int8", "Int16", "Int32", "Int64", "Int128",
+        "UInt", "UInt8", "UInt16", "UInt32", "UInt64", "UInt128",
+        "Double", "Float", "Float16", "Float80",
+        "StaticBigInt",
+    ]
+
+    /// Standard library types known to conform to `ExpressibleByFloatLiteral`
+    static let floatLiteralTypes: Set<String> = [
+        "Double", "Float", "Float16", "Float80",
+    ]
+
+    /// Standard library types known to conform to `ExpressibleByStringLiteral`
+    static let stringLiteralTypes: Set<String> = [
+        "String", "Substring", "StaticString",
+    ]
+
+    /// Standard library types known to conform to `ExpressibleByArrayLiteral`
+    static let arrayLiteralTypes: Set<String> = [
+        "ArraySlice", "ContiguousArray", "Set",
+        "SIMD2", "SIMD3", "SIMD4", "SIMD8", "SIMD16", "SIMD32", "SIMD64",
+        "SIMDMask",
+    ]
+
+    /// For an init call like `TypeName(singleLiteral)`, checks if the type is known
+    /// to conform to the corresponding `ExpressibleBy...Literal` protocol and the init
+    /// call can be simplified to just the literal value.
+    /// Returns the range of the literal tokens if simplification is possible, nil otherwise.
+    func simplifiableLiteralRange(
+        forTypeName typeName: String,
+        initOpenParen parenIndex: Int
+    ) -> ClosedRange<Int>? {
+        guard let closeParen = endOfScope(at: parenIndex),
+              let argStart = index(of: .nonSpaceOrCommentOrLinebreak, after: parenIndex),
+              argStart < closeParen
+        else { return nil }
+
+        let argToken = tokens[argStart]
+
+        // Determine the end of the single argument
+        let argEnd: Int
+        switch argToken {
+        case .number:
+            argEnd = argStart
+        case .identifier("true"), .identifier("false"):
+            argEnd = argStart
+        case _ where argToken.isStringDelimiter:
+            guard let end = endOfScope(at: argStart) else { return nil }
+            argEnd = end
+        case .startOfScope("["):
+            guard let end = endOfScope(at: argStart) else { return nil }
+            argEnd = end
+        default:
+            return nil
+        }
+
+        // Ensure the literal is the only argument (no trailing comma, label, or extra args)
+        guard let afterArg = index(of: .nonSpaceOrCommentOrLinebreak, after: argEnd),
+              afterArg == closeParen
+        else { return nil }
+
+        // Check if the type conforms to the matching ExpressibleBy...Literal protocol
+        switch argToken {
+        case let .number(_, numType):
+            switch numType {
+            case .decimal:
+                guard Formatter.floatLiteralTypes.contains(typeName) else { return nil }
+            default:
+                guard Formatter.integerLiteralTypes.contains(typeName) else { return nil }
+            }
+        case _ where argToken.isStringDelimiter:
+            guard Formatter.stringLiteralTypes.contains(typeName) else { return nil }
+        case .identifier("true"), .identifier("false"):
+            guard typeName == "Bool" else { return nil }
+        case .startOfScope("["):
+            guard Formatter.arrayLiteralTypes.contains(typeName) else { return nil }
+        default:
+            return nil
+        }
+
+        return argStart ... argEnd
+    }
+}
+
+extension Formatter {
+    /// Whether two tokens separated by whitespace belong to tightly connected syntax.
+    /// Comments and conditional compilation boundaries deliberately prevent matching.
+    func blankLineSeparatesConnectedSyntax(_ previous: Int, _ next: Int) -> Bool {
+        let left = tokens[previous]
+        let right = tokens[next]
+        guard !left.isComment, !right.isComment,
+              currentScope(at: previous)?.isMultilineStringDelimiter != true
+        else { return false }
+
+        // Declaration modifiers, including parenthesized modifiers such as private(set).
+        // A standalone async may belong to a preceding bodyless function, not the following let.
+        if left.isModifierKeyword || left == .endOfScope(")") || left.isAttribute,
+           left.string != "async",
+           right.isModifierKeyword || right.isDeclarationTypeKeyword || right.isAttribute,
+           let keyword = index(after: previous, where: \.isDeclarationTypeKeyword),
+           startOfModifiers(at: keyword, includingAttributes: true) <= previous,
+           startOfScope(at: next) == startOfScope(at: keyword)
+        {
+            return true
+        }
+
+        // A declaration keyword and its name (not its body or argument list).
+        if left.isDeclarationTypeKeyword,
+           right.isIdentifier || (left == .keyword("func") || left == .keyword("operator")) && right.isOperator
+        {
+            return true
+        }
+
+        if [.keyword("let"), .keyword("var")].contains(left), right == .startOfScope("(") {
+            return true
+        }
+
+        // Require a parsed operand rather than treating every occurrence of await as a prefix.
+        var prefix = previous
+        if left.isUnwrapOperator,
+           let tryIndex = index(of: .nonSpaceOrCommentOrLinebreak, before: previous),
+           tokens[tryIndex] == .keyword("try")
+        {
+            prefix = tryIndex
+        }
+        if [Token.keyword("try"), .keyword("await")].contains(tokens[prefix]),
+           let expression = parseExpressionRange(startingAt: prefix), expression.upperBound >= next
+        {
+            return true
+        }
+
+        if right.isPropertyAccessorKeyword, left.isModifierKeyword,
+           isAccessorKeyword(at: startOfModifiers(at: next, includingAttributes: true), checkKeyword: false)
+        {
+            return true
+        }
+        if left == .identifier("async"), right == .keyword("let") {
+            // A bodyless function can end in async immediately before a new declaration.
+            if let functionKeyword = index(before: previous, where: \.isFunctionDeclarationKeyword),
+               let function = parseFunctionDeclaration(keywordIndex: functionKeyword),
+               function.effectsRange?.contains(previous) == true
+            {
+                return false
+            }
+            return true
+        }
+        if [.keyword("if"), .keyword("guard"), .keyword("while"), .keyword("switch"), .keyword("throw")].contains(left),
+           parseExpressionRange(startingAt: next) != nil || [.keyword("let"), .keyword("var"), .keyword("case")].contains(right)
+        {
+            return true
+        }
+        if left == .keyword("catch"), right == .keyword("let") || parseExpressionRange(startingAt: next) != nil {
+            return true
+        }
+        if left == .delimiter(":"), ["for", "while", "repeat", "if", "switch", "do"].contains(right.string),
+           let label = index(of: .nonSpaceOrCommentOrLinebreak, before: previous), tokens[label].isIdentifier
+        {
+            return true
+        }
+        if left == .keyword("else"), right == .keyword("if") {
+            return true
+        }
+        if left == .keyword("in"), lastSignificantKeyword(at: previous, excluding: ["in"]) == "for",
+           parseExpressionRange(startingAt: next) != nil
+        {
+            return true
+        }
+        if right == .keyword("in"), lastSignificantKeyword(at: previous, excluding: ["let", "var", "case"]) == "for" {
+            return true
+        }
+        if left == .keyword("let") || left == .keyword("var"), right == .operator(".", .prefix),
+           isConditionalStatement(at: previous) || last(.nonSpaceOrCommentOrLinebreak, before: previous) == .endOfScope("case")
+        {
+            return true
+        }
+        return blankLineIsInDeclarationHeader(previous, next)
+    }
+
+    /// Classify gaps using parsed headers, never an entire declaration (which can include
+    /// grouped initializer expressions, trailing comments, or unrelated local statements).
+    func blankLineIsInDeclarationHeader(_ previous: Int, _ next: Int) -> Bool {
+        let left = tokens[previous]
+        let right = tokens[next]
+        // Scope padding and comma-separated grouping belong to independent rules.
+        guard !left.isStartOfScope, !right.isEndOfScope, left != .delimiter(","),
+              right != .startOfScope("{"), right != .keyword("else"),
+              !left.isComment, !right.isComment
+        else { return false }
+
+        // Avoid parsing declarations for ordinary gaps between statements or expressions.
+        let headerSyntax: Set = [
+            ":", "=", "->", "where", "in", "...", "async", "throws", "rethrows",
+            "some", "any", "inout", "borrowing", "consuming", "sending", "repeat", "each",
+        ]
+        guard left.isIdentifier && right.isIdentifier || left.isAttribute || left.isModifierKeyword
+            || headerSyntax.contains(left.string) || headerSyntax.contains(right.string)
+            || right == .startOfScope("(") || right == .startOfScope("<")
+        else { return false }
+
+        // Property annotations and the edges of their initializer, not its interior.
+        if let keyword = index(before: next, where: { [.keyword("let"), .keyword("var")].contains($0) }),
+           let property = parsePropertyDeclaration(atIntroducerIndex: keyword),
+           let end = property.value?.expressionRange.lowerBound ?? property.type?.range.upperBound,
+           previous >= keyword, next <= end
+        {
+            return true
+        }
+
+        if let keyword = index(before: next, where: \.isFunctionDeclarationKeyword),
+           let function = parseFunctionDeclaration(keywordIndex: keyword)
+        {
+            if previous >= keyword, next <= function.argumentsRange.lowerBound {
+                return true
+            }
+            let end = function.whereClauseRange?.upperBound ?? function.returnType?.range.upperBound
+                ?? function.effectsRange?.upperBound ?? function.argumentsRange.upperBound
+            if previous >= function.argumentsRange.upperBound, next <= end {
+                return true
+            }
+        }
+
+        // Each parameter has its own header. Stop at the first token of its default value.
+        if let scope = startOfScope(at: next), tokens[scope] == .startOfScope("("),
+           isBlankLineParameterScope(scope),
+           let parameter = commaSeparatedElementsInScope(startOfScope: scope).first(where: {
+               $0.contains(previous) && $0.contains(next)
+           }),
+           let colon = index(of: .delimiter(":"), in: parameter),
+           let typeStart = index(of: .nonSpaceOrCommentOrLinebreak, after: colon),
+           let type = parseType(at: typeStart)
+        {
+            var end = type.range.upperBound
+            if let suffix = index(of: .nonSpaceOrCommentOrLinebreak, after: end), tokens[suffix].string == "..." {
+                end = suffix
+            }
+            if let equals = index(of: .nonSpaceOrCommentOrLinebreak, after: end),
+               tokens[equals] == .operator("=", .infix),
+               let value = index(of: .nonSpaceOrCommentOrLinebreak, after: equals),
+               parseExpressionRange(startingAt: value) != nil
+            {
+                end = value
+            }
+            if next <= end {
+                return true
+            }
+        }
+
+        // Type inheritance and where clauses, including generic constraints.
+        if let keyword = index(before: next, where: { $0.isKeyword && Token.swiftTypeKeywords.contains($0.string) }),
+           // `import struct Foo.Bar` has no body, so it has no header to continue.
+           last(.nonSpaceOrCommentOrLinebreak, before: keyword) != .keyword("import"),
+           let name = index(of: .nonSpaceOrCommentOrLinebreak, after: keyword),
+           let type = parseType(at: name),
+           let body = index(of: .startOfScope("{"), after: type.range.upperBound),
+           previous >= keyword, next < body,
+           startOfScope(at: next) == startOfScope(at: keyword)
+        {
+            return true
+        }
+        if currentScope(at: next) == .startOfScope("<"), left == .delimiter(":") || right == .delimiter(":") {
+            return true
+        }
+
+        // Type aliases, associated types, and enum raw values.
+        if let keyword = indexOfLastSignificantKeyword(at: previous),
+           ["typealias", "associatedtype", "case"].contains(tokens[keyword].string),
+           let name = index(of: .nonSpaceOrCommentOrLinebreak, after: keyword), tokens[name].isIdentifier,
+           let separator = index(of: .nonSpaceOrCommentOrLinebreak, after: name),
+           [.operator("=", .infix), .delimiter(":")].contains(tokens[separator]),
+           let value = index(of: .nonSpaceOrCommentOrLinebreak, after: separator),
+           let end = tokens[keyword] == .keyword("case") ? value : parseType(at: value)?.range.upperBound,
+           previous >= keyword, next <= end
+        {
+            return true
+        }
+
+        // A closure's signature is separate from its body, even though both use the same braces.
+        if let scope = startOfScope(at: next), tokens[scope] == .startOfScope("{"),
+           isStartOfClosure(at: scope), let closure = parseClosureArguments(at: scope),
+           let parameters = closure.parametersRange,
+           previous >= parameters.upperBound, next <= closure.inKeywordIndex
+        {
+            return true
+        }
+
+        // Accessor effects are not declarations in the declaration tree.
+        if let accessor = index(before: next, where: \.isPropertyAccessorKeyword),
+           isAccessorKeyword(at: accessor),
+           let effects = parseFunctionDeclarationEffectsClause(at: accessor),
+           previous >= accessor, next <= effects.range.upperBound
+        {
+            return true
+        }
+        return false
+    }
+
+    /// Parameters in declarations and closure signatures, excluding calls and tuple values.
+    func isBlankLineParameterScope(_ scope: Int) -> Bool {
+        if isInClosureArguments(at: scope) {
+            return true
+        }
+        guard let keyword = index(before: scope, where: \.isFunctionDeclarationKeyword) else { return false }
+        return parseFunctionDeclaration(keywordIndex: keyword)?.argumentsRange.lowerBound == scope
+    }
+}
+
+extension Formatter {
+    /// A let/var declaration that defines multiple properties
+    struct MultiplePropertyDeclaration {
+        struct Property {
+            let identifier: String
+            let identifierIndex: Int
+            let typeRange: ClosedRange<Int>?
+            let valueRange: ClosedRange<Int>?
+            let trailingCommaIndex: Int?
+        }
+
+        let introducerIndex: Int
+        let properties: [Property]
+
+        /// The range of this declaration
+        var range: ClosedRange<Int> {
+            guard let finalProperty = properties.last else {
+                return introducerIndex ... introducerIndex
+            }
+            let endIndex = finalProperty.valueRange?.upperBound ?? finalProperty.typeRange?.upperBound ?? finalProperty.identifierIndex
+            return introducerIndex ... endIndex
+        }
+    }
+
+    /// Parses a property declaration that contains multiple properties, like:
+    /// ```
+    /// let foo, bar: Bool
+    /// let foo = true, bar = false
+    /// let foo: Foo, bar: Bar
+    /// let foo: Foo, bar = false
+    /// ```
+    func parseMultiplePropertyDeclaration(at introducerIndex: Int) -> MultiplePropertyDeclaration? {
+        guard ["let", "var"].contains(tokens[introducerIndex].string) else { return nil }
+
+        var properties = [MultiplePropertyDeclaration.Property]()
+        guard var searchIndex = index(of: .nonSpaceOrCommentOrLinebreak, after: introducerIndex) else {
+            return nil
+        }
+
+        while tokens[searchIndex].isIdentifier {
+            let propertyIdentifierIndex = searchIndex
+            var typeInformation: (colonIndex: Int, type: TypeName)?
+
+            if let colonIndex = index(of: .nonSpaceOrCommentOrLinebreak, after: propertyIdentifierIndex),
+               tokens[colonIndex] == .delimiter(":"),
+               let startOfTypeIndex = index(of: .nonSpaceOrCommentOrLinebreak, after: colonIndex),
+               let type = parseType(at: startOfTypeIndex)
+            {
+                typeInformation = (
+                    colonIndex: colonIndex,
+                    type: type
+                )
+            }
+
+            let endOfTypeOrIdentifier = typeInformation?.type.range.upperBound ?? propertyIdentifierIndex
+            var valueInformation: (assignmentIndex: Int, expressionRange: ClosedRange<Int>)?
+
+            if let assignmentIndex = index(of: .nonSpaceOrCommentOrLinebreak, after: endOfTypeOrIdentifier),
+               tokens[assignmentIndex] == .operator("=", .infix),
+               let startOfExpression = index(of: .nonSpaceOrCommentOrLinebreak, after: assignmentIndex),
+               let expressionRange = parseExpressionRange(startingAt: startOfExpression, allowConditionalExpressions: true)
+            {
+                valueInformation = (
+                    assignmentIndex: assignmentIndex,
+                    expressionRange: expressionRange
+                )
+            }
+
+            var trailingCommaIndex: Int?
+            let lastTokenInProperty = valueInformation?.expressionRange.last ?? typeInformation?.type.range.upperBound ?? propertyIdentifierIndex
+            if let nextToken = index(of: .nonSpaceOrCommentOrLinebreak, after: lastTokenInProperty),
+               tokens[nextToken] == .delimiter(",")
+            {
+                trailingCommaIndex = nextToken
+            }
+
+            properties.append(MultiplePropertyDeclaration.Property(
+                identifier: tokens[propertyIdentifierIndex].string,
+                identifierIndex: propertyIdentifierIndex,
+                typeRange: typeInformation?.type.range.range,
+                valueRange: valueInformation?.expressionRange,
+                trailingCommaIndex: trailingCommaIndex
+            ))
+
+            guard let trailingCommaIndex, let followingIndex = index(of: .nonSpaceOrCommentOrLinebreak, after: trailingCommaIndex) else {
+                break
+            }
+
+            searchIndex = followingIndex
+        }
+
+        // Only return if we found multiple properties
+        guard properties.count > 1 else { return nil }
+
+        return MultiplePropertyDeclaration(
+            introducerIndex: introducerIndex,
+            properties: properties
+        )
+    }
+
+    /// A tuple destructuring property declaration
+    struct TuplePropertyDeclaration {
+        let introducerIndex: Int
+        let identifiers: [(name: String, range: ClosedRange<Int>)]
+        let type: (range: ClosedRange<Int>, tupleTypes: [(name: String, range: ClosedRange<Int>)]?)?
+        let value: (range: ClosedRange<Int>, tupleValueRanges: [ClosedRange<Int>]?)?
+
+        /// The range of this property
+        var range: ClosedRange<Int> {
+            if let value {
+                return introducerIndex ... value.range.upperBound
+            } else if let type {
+                return introducerIndex ... type.range.upperBound
+            } else {
+                return introducerIndex ... ((identifiers.last?.range.upperBound) ?? introducerIndex)
+            }
+        }
+    }
+
+    /// Parses tuple destructuring property declaration like:
+    /// ````
+    /// let (a, b, c) = (1, 2, 3)
+    /// let (a, b): (Int, Bool)
+    /// let (a, b) = foo.bar
+    /// let (a, (b, c)) = (1, (2, 3))
+    /// ```
+    func parseTuplePropertyDeclaration(at introducerIndex: Int) -> TuplePropertyDeclaration? {
+        guard ["let", "var"].contains(tokens[introducerIndex].string) else { return nil }
+
+        // Look for opening parenthesis after let/var
+        guard let parenIndex = index(of: .nonSpaceOrCommentOrLinebreak, after: introducerIndex),
+              tokens[parenIndex] == .startOfScope("("),
+              let endOfTuple = endOfScope(at: parenIndex)
+        else { return nil }
+
+        // Parse identifiers from the pattern tuple
+        let identifiers: [(name: String, range: ClosedRange<Int>)] = parseTupleArguments(startOfScope: parenIndex).map { argument in
+            (name: argument.value, range: argument.valueRange)
+        }
+
+        guard identifiers.count > 1, var parseIndex = index(of: .nonSpaceOrCommentOrLinebreak, after: endOfTuple) else { return nil }
+
+        var propertyType: (range: ClosedRange<Int>, tupleTypes: [(name: String, range: ClosedRange<Int>)]?)?
+        var propertyValue: (range: ClosedRange<Int>, tupleValueRanges: [ClosedRange<Int>]?)?
+
+        // Parse the optional type, which can be a tuple or non-tuple
+        if tokens[parseIndex] == .delimiter(":") {
+            guard let typeStart = index(of: .nonSpaceOrCommentOrLinebreak, after: parseIndex),
+                  let type = parseType(at: typeStart)
+            else { return nil }
+
+            // If the type is a tuple, parse the individual tuple types
+            if tokens[typeStart] == .startOfScope("("), type.range.upperBound == endOfScope(at: typeStart) {
+                let parsedTypes = parseTupleArguments(startOfScope: typeStart)
+                propertyType = (range: type.range.range, tupleTypes: parsedTypes.map { type in
+                    (name: type.value, range: type.valueRange)
+                })
+            } else {
+                propertyType = (range: type.range.range, tupleTypes: nil)
+            }
+
+            if let nextIndex = index(of: .nonSpaceOrCommentOrLinebreak, after: type.range.upperBound) {
+                parseIndex = nextIndex
+            } else {
+                parseIndex = type.range.upperBound
+            }
+        }
+
+        if tokens[parseIndex] == .operator("=", .infix) {
+            guard let valueStart = index(of: .nonSpaceOrCommentOrLinebreak, after: parseIndex),
+                  let expressionRange = parseExpressionRange(startingAt: valueStart, allowConditionalExpressions: true)
+            else { return nil }
+
+            // If the value is a tuple, parse the individual tuple values
+            if tokens[valueStart] == .startOfScope("("), expressionRange.upperBound == endOfScope(at: valueStart) {
+                let parsedValues = parseTupleArguments(startOfScope: valueStart)
+                propertyValue = (range: expressionRange, tupleValueRanges: parsedValues.map { value in
+                    value.valueRange
+                })
+            } else {
+                propertyValue = (range: expressionRange, tupleValueRanges: nil)
+            }
+        }
+
+        return TuplePropertyDeclaration(
+            introducerIndex: introducerIndex,
+            identifiers: identifiers,
+            type: propertyType,
+            value: propertyValue
+        )
     }
 }

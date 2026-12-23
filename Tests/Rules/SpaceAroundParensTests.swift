@@ -101,7 +101,7 @@ final class SpaceAroundParensTests: XCTestCase {
         let input = """
         (foo.bar) as? String
         """
-        testFormatting(for: input, rule: .spaceAroundParens, exclude: [.redundantParens])
+        testFormatting(for: input, rule: .spaceAroundParens)
     }
 
     func testNoSpaceAfterParenAtEndOfFile() {
@@ -190,10 +190,10 @@ final class SpaceAroundParensTests: XCTestCase {
 
     func testNoSpaceBetweenHashAvailableAndBrace() {
         let input = """
-        #available (iOS 9.0, *)
+        #available (iOS 9, *)
         """
         let output = """
-        #available(iOS 9.0, *)
+        #available(iOS 9, *)
         """
         testFormatting(for: input, output, rule: .spaceAroundParens)
     }
@@ -359,8 +359,7 @@ final class SpaceAroundParensTests: XCTestCase {
         let input = """
         a = (b + c)
         """
-        testFormatting(for: input, rule: .spaceAroundParens,
-                       exclude: [.redundantParens])
+        testFormatting(for: input, rule: .spaceAroundParens)
     }
 
     func testKeywordAsIdentifierParensSpacing() {
@@ -499,14 +498,27 @@ final class SpaceAroundParensTests: XCTestCase {
                        options: FormatOptions(swiftVersion: "5.4.9"))
     }
 
-    func testAddSpaceBetweenParenAndUnsafe() {
+    func testNoAddSpaceBetweenParenAndUnsafe() {
         let input = """
         unsafe(["sudo"] + args).map { unsafe strdup($0) }
         """
-        let output = """
-        unsafe (["sudo"] + args).map { unsafe strdup($0) }
+        testFormatting(for: input, rule: .spaceAroundParens)
+    }
+
+    func testNoAddSpaceBetweenParenAndUnsafeNamedDeclaration() {
+        let input = """
+        enum Risk {
+            case unsafe(Int)
+            case safe
+
+            static func make() -> Risk {
+                unsafe(1)
+            }
+        }
         """
-        testFormatting(for: input, output, rule: .spaceAroundParens)
+        testFormatting(for: input, rule: .spaceAroundParens)
+        testFormatting(for: input, rule: .spaceAroundParens,
+                       options: FormatOptions(swiftVersion: "6.2"))
     }
 
     func testNoAddSpaceBetweenParenAndAwaitForSwiftLessThan6_2() {
@@ -515,6 +527,35 @@ final class SpaceAroundParensTests: XCTestCase {
         """
         testFormatting(for: input, rule: .spaceAroundParens,
                        options: FormatOptions(swiftVersion: "6.1"))
+    }
+
+    func testNoRemoveSpaceBetweenParenAndUnsafeForSwiftLessThan6_2() {
+        let input = """
+        let pair = unsafe (a, b)
+        _ = unsafe (["sudo"] + args).map { unsafe strdup($0) }
+        """
+        testFormatting(for: input, rule: .spaceAroundParens,
+                       options: FormatOptions(swiftVersion: "6.0"))
+    }
+
+    func testRemoveSpaceBetweenParenAndUnsafeMemberForSwiftLessThan6_2() {
+        let input = """
+        foo.unsafe (x)
+        """
+        let output = """
+        foo.unsafe(x)
+        """
+        testFormatting(for: input, output, rule: .spaceAroundParens,
+                       options: FormatOptions(swiftVersion: "6.0"))
+    }
+
+    func testNoAddSpaceBetweenParenAndUnsafeMember() {
+        let input = """
+        foo.unsafe(x)
+        foo?.unsafe(x)
+        """
+        testFormatting(for: input, rule: .spaceAroundParens,
+                       options: FormatOptions(swiftVersion: "6.2"))
     }
 
     func testRemoveSpaceBetweenParenAndConsume() {

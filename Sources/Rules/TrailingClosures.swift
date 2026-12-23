@@ -14,15 +14,8 @@ public extension FormatRule {
         help: "Use trailing closure syntax where applicable.",
         options: ["trailing-closures", "never-trailing"]
     ) { formatter in
-        let useTrailing = Set([
-            "async", "asyncAfter", "sync", "autoreleasepool",
-        ] + formatter.options.trailingClosures)
-
-        let nonTrailing = Set([
-            "performBatchUpdates",
-            "expect", // Special case to support autoclosure arguments in the Nimble framework
-        ] + formatter.options.neverTrailing)
-
+        // Declaration ranges track edits, so receiver resolution can reuse this tree throughout the rule.
+        let declarations = formatter.parseDeclarations()
         formatter.forEach(.startOfScope("(")) { functionOpenParen, _ in
             guard let identifierIndex = formatter.parseFunctionIdentifier(beforeStartOfScope: functionOpenParen),
                   // A paren that starts a line isn't a call of what comes before it
@@ -30,7 +23,7 @@ public extension FormatRule {
             else { return }
             let name = formatter.tokens[identifierIndex].string
 
-            guard !nonTrailing.contains(name), !formatter.isConditionalStatement(at: functionOpenParen),
+            guard !formatter.options.neverTrailing.contains(name), !formatter.isConditionalStatement(at: functionOpenParen),
                   !formatter.isAttribute(at: identifierIndex)
             else {
                 return
@@ -38,7 +31,25 @@ public extension FormatRule {
 
             // Parse all arguments to detect multiple trailing closures
             let arguments = formatter.parseFunctionCallArguments(startOfScope: functionOpenParen)
-
+            // Defer receiver resolution until a labeled closure actually needs project-based opt-in.
+            let projectSupportsTrailingClosure = {
+                formatter.currentFileURL.map { fileURL in
+                    guard let projectIndex = formatter.projectIndex(requiring: [.declarations]),
+                          let receiver = projectIndex.functionCallReceiver(
+                              at: identifierIndex,
+                              in: formatter,
+                              visibleFrom: fileURL,
+                              declarations: declarations
+                          )
+                    else { return false }
+                    return projectIndex.supportsTrailingClosure(
+                        functionNamed: name,
+                        receiver: receiver,
+                        argumentLabels: arguments.map(\.label),
+                        visibleFrom: fileURL
+                    )
+                } ?? false
+            }
             let trailingClosures = arguments.suffix(while: { arg in
                 let range = arg.valueRange
                 guard let first = formatter.index(of: .nonSpaceOrCommentOrLinebreak, in: range.lowerBound ..< range.upperBound + 1),
@@ -59,7 +70,9 @@ public extension FormatRule {
 
             // Handle a single trailing closure
             if trailingClosures.count == 1 {
-                guard trailingClosures[0].label == nil || useTrailing.contains(name) else { return }
+                guard trailingClosures[0].label == nil || formatter.options.trailingClosures.contains(name) ||
+                    projectSupportsTrailingClosure()
+                else { return }
 
                 let closure = trailingClosures[0]
                 let range = closure.valueRange
@@ -161,6 +174,9 @@ public extension FormatRule {
         - DispatchQueue.main.async(execute: { ... })
         + DispatchQueue.main.async { ... }
         ```
+
+        When project indexing is available, labeled closure arguments are converted
+        for project-defined function signatures that are known to be unambiguous.
 
         ```diff
         - withAnimation(.spring, {

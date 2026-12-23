@@ -2,6 +2,7 @@
 // Copyright © 2025 Airbnb Inc. All rights reserved.
 
 import XCTest
+@testable import SwiftFormat
 
 final class NoForceUnwrapInTestsTests: XCTestCase {
     func testNestedForceUnwrapsInAssignmentSubscript() {
@@ -26,7 +27,8 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             try source[Range(#require(sourceText.range(of: "@alice")), in: source)!].link = try #require(URL(string: "https://example.com/@alice"))
         }
         """
-        testFormatting(for: input, [output, hoistedOutput], rules: [.noForceUnwrapInTests])
+        let options = FormatOptions(literalForceUnwraps: [])
+        testFormatting(for: input, [output, hoistedOutput], rules: [.noForceUnwrapInTests], options: options)
     }
 
     func testForceUnwrapInsideExistingRequireUnchanged() {
@@ -70,7 +72,7 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.hoistTry])
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests)
     }
 
     func testForceUnwrapOfLiteralInAssignment() {
@@ -98,7 +100,7 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             }
         }
         """#
-        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.hoistTry])
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.preferNonfailableStringConversions])
     }
 
     func testForceUnwrapInKeyPathNotConverted() {
@@ -127,6 +129,54 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
         testFormatting(for: input, output, rule: .noForceUnwrapInTests)
     }
 
+    func testForceUnwrapOfImplicitMemberNotConverted() {
+        let input = """
+        import XCTest
+
+        class TestCase: XCTestCase {
+            func test_implicitMembers() {
+                XCTAssertEqual(.init(rawValue: "foo")!, Kind.foo)
+                XCTAssertEqual(.shared!, Kind.foo)
+                XCTAssertEqual(Kind(rawValue: "foo")!, Kind.foo)
+                XCTAssertEqual(Kind.shared!, Kind.foo)
+            }
+        }
+        """
+        let output = """
+        import XCTest
+
+        class TestCase: XCTestCase {
+            func test_implicitMembers() {
+                XCTAssertEqual(.init(rawValue: "foo")!, Kind.foo)
+                XCTAssertEqual(.shared!, Kind.foo)
+                XCTAssertEqual(Kind(rawValue: "foo"), Kind.foo)
+                XCTAssertEqual(Kind.shared, Kind.foo)
+            }
+        }
+        """
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests)
+    }
+
+    func testForceUnwrapOfImplicitMemberNotConvertedInSwiftTesting() {
+        let input = """
+        import Testing
+
+        @Test func implicitMembers() {
+            #expect(.init(rawValue: "foo")! == Kind.foo)
+            #expect(Kind.shared! == Kind.foo)
+        }
+        """
+        let output = """
+        import Testing
+
+        @Test func implicitMembers() {
+            #expect(.init(rawValue: "foo")! == Kind.foo)
+            #expect(Kind.shared == Kind.foo)
+        }
+        """
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests)
+    }
+
     func testForceUnwrapOfLiteralInAssignmentInSwiftTesting() {
         let input = """
         import Testing
@@ -144,7 +194,7 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             let sum = try #require([1, 2, 3].first) + #require(other)
         }
         """
-        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.hoistTry])
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.preferNonfailableStringConversions])
     }
 
     func testSimpleForceCast() {
@@ -188,7 +238,7 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.hoistTry])
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests)
     }
 
     func testForceUnwrapInAssignment() {
@@ -212,7 +262,7 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.hoistTry])
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests)
     }
 
     func testForceUnwrapInFunctionCallArguments() {
@@ -268,7 +318,7 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.hoistTry, .noGuardInTests])
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests)
     }
 
     func testForceUnwrapInIfStatementWithMultipleOperators() {
@@ -294,7 +344,7 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.hoistTry, .noGuardInTests])
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.hoistTry])
     }
 
     func testForceUnwrapInGuardStatement() {
@@ -326,7 +376,7 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.hoistTry, .noGuardInTests])
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests)
     }
 
     func testForceUnwrapInArraySubscript() {
@@ -370,7 +420,7 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.hoistTry])
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests)
     }
 
     func testMultipleForceUnwrapsInExpression() {
@@ -392,7 +442,7 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.hoistTry])
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests)
     }
 
     func testForceUnwrapOnOperatorRHS() {
@@ -444,7 +494,7 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             let commented = try 1 + /* value */ #require(value)
         }
         """
-        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.hoistTry])
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests)
     }
 
     func testForceUnwrapWithPropertyAccess() {
@@ -466,7 +516,7 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.hoistTry])
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests)
     }
 
     func testNonTestFunctionIsNotModified() {
@@ -479,7 +529,7 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, rule: .noForceUnwrapInTests, exclude: [.hoistTry, .testSuiteAccessControl, .validateTestCases])
+        testFormatting(for: input, rule: .noForceUnwrapInTests, exclude: [.testSuiteAccessControl, .validateTestCases])
     }
 
     func testForceUnwrapInClosureIsNotModified() {
@@ -496,7 +546,7 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, rule: .noForceUnwrapInTests, exclude: [.hoistTry, .testSuiteAccessControl, .validateTestCases])
+        testFormatting(for: input, rule: .noForceUnwrapInTests, exclude: [.testSuiteAccessControl, .validateTestCases])
     }
 
     func testForceUnwrapInStringInterpolationIsNotModified() {
@@ -511,7 +561,7 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, rule: .noForceUnwrapInTests, exclude: [.hoistTry])
+        testFormatting(for: input, rule: .noForceUnwrapInTests)
     }
 
     func testForceUnwrapInNestedFunctionIsNotModified() {
@@ -526,7 +576,21 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, rule: .noForceUnwrapInTests, exclude: [.hoistTry])
+        testFormatting(for: input, rule: .noForceUnwrapInTests)
+    }
+
+    func testForceUnwrapInDeferIsNotModified() {
+        let input = """
+        import XCTest
+
+        class TestCase: XCTestCase {
+            func test_defer() {
+                // Can't be try since errors can't be thrown out of a defer body
+                defer { let result = myOptional! }
+            }
+        }
+        """
+        testFormatting(for: input, rule: .noForceUnwrapInTests)
     }
 
     func testAlreadyThrowingFunction() {
@@ -548,7 +612,7 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.hoistTry])
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests)
     }
 
     func testAsyncThrowingFunction() {
@@ -572,7 +636,7 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.hoistTry])
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests)
     }
 
     func testComplexExpression() {
@@ -609,7 +673,7 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
 
         struct TestCase {
             @Test
-            @available(iOS 14.0, *)
+            @available(iOS 14, *)
             func multipleAttributes() {
                 let result = myOptional!
             }
@@ -620,13 +684,13 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
 
         struct TestCase {
             @Test
-            @available(iOS 14.0, *)
+            @available(iOS 14, *)
             func multipleAttributes() throws {
                 let result = try #require(myOptional)
             }
         }
         """
-        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.hoistTry])
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests)
     }
 
     func testImplicitlyUnwrappedOptionalTypesAreNotModified() {
@@ -652,7 +716,7 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.hoistTry])
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests)
     }
 
     func testForceCastExpressions() {
@@ -694,7 +758,7 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.hoistTry])
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests)
     }
 
     func testForceTryExpressions() {
@@ -718,7 +782,7 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.hoistTry, .noForceTryInTests])
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.noForceTryInTests])
     }
 
     func testForceUnwrapInAssignmentLHS() {
@@ -803,7 +867,7 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, rule: .noForceUnwrapInTests, exclude: [.hoistTry, .testSuiteAccessControl])
+        testFormatting(for: input, rule: .noForceUnwrapInTests, exclude: [.testSuiteAccessControl])
     }
 
     func testDisableRule() {
@@ -949,6 +1013,62 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
         testFormatting(for: input, output, rule: .noForceUnwrapInTests)
     }
 
+    func testXCTAssertEqualWithCast_makesCastOptional() {
+        let input = """
+        import XCTest
+
+        class TestCase: XCTestCase {
+            func test_something() {
+                XCTAssertEqual(buffer.readInteger()! as UInt8, 1)
+                XCTAssertEqual(NSData.fromDatabaseValue(value)! as Data, data)
+                XCTAssertEqual(foo!.bars[index]! as Set<Bar>, bars)
+                XCTAssertEqual(foo! as Bar?, bar)
+                XCTAssertNil(foo!.bar as Bar)
+            }
+        }
+        """
+        let output = """
+        import XCTest
+
+        class TestCase: XCTestCase {
+            func test_something() {
+                XCTAssertEqual(buffer.readInteger() as UInt8?, 1)
+                XCTAssertEqual(NSData.fromDatabaseValue(value) as Data?, data)
+                XCTAssertEqual(foo?.bars[index] as Set<Bar>?, bars)
+                XCTAssertEqual(foo as Bar?, bar)
+                XCTAssertNil(foo?.bar as Bar?)
+            }
+        }
+        """
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests)
+    }
+
+    func testXCTAssertEqualWithCastInLargerExpression_RequiresXCTUnwrap() {
+        let input = """
+        import XCTest
+
+        class TestCase: XCTestCase {
+            func test_something() {
+                XCTAssertEqual(buffer.readInteger()! as Int + 1, 2)
+                XCTAssertEqual(value! as Double, 1, accuracy: 0.1)
+                XCTAssertNil(foo! as any Fooable)
+            }
+        }
+        """
+        let output = """
+        import XCTest
+
+        class TestCase: XCTestCase {
+            func test_something() throws {
+                XCTAssertEqual(try XCTUnwrap(buffer.readInteger()) as Int + 1, 2)
+                XCTAssertEqual(try XCTUnwrap(value) as Double, 1, accuracy: 0.1)
+                XCTAssertNil(try XCTUnwrap(foo) as any Fooable)
+            }
+        }
+        """
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests)
+    }
+
     func testForceUnwrapWithOperatorFollowing_RequiresXCTUnwrap() {
         let input = """
         import Testing
@@ -986,7 +1106,7 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             #expect(try #require(baaz) + 1 == 2)
         }
         """
-        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.hoistTry])
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests)
     }
 
     func testForceUnwrapOnBothSidesOfOperator() {
@@ -1010,7 +1130,8 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.hoistTry])
+        let options = FormatOptions(literalForceUnwraps: [])
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests, options: options, exclude: [.hoistTry])
     }
 
     func testForceUnwrapOnRightOfOperator() {
@@ -1100,7 +1221,7 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.hoistTry])
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests)
     }
 
     func testForceUnwrapOnRightOfOperatorInUnsupportedExpressionUnchanged() {
@@ -1163,5 +1284,262 @@ final class NoForceUnwrapInTestsTests: XCTestCase {
         }
         """
         testFormatting(for: input, [output], rules: [.noForceUnwrapInTests, .hoistTry])
+    }
+
+    func testLiteralForceUnwrapsPreserved() {
+        let input = """
+        import XCTest
+
+        class TestCase: XCTestCase {
+            func testLiterals() {
+                let url = URL(string: "https://example.com")!
+                let scalar = UnicodeScalar("a")!
+                XCTAssertEqual(URL(string: "https://example.com/path")!.path, "/path")
+                XCTAssertEqual(Consumer<String>
+                    .character(in: UnicodeScalar(11)! ... UnicodeScalar(17)!).description, "U+000B – U+0011")
+            }
+        }
+        """
+        testFormatting(for: input, rule: .noForceUnwrapInTests)
+    }
+
+    func testLiteralForceUnwrapsPreservedInSwiftTesting() {
+        let input = """
+        import Testing
+
+        @Test func literals() {
+            let url = URL(string: "https://example.com")!
+            #expect(UnicodeScalar(0x1F600)!.properties.isEmoji)
+            #expect(Unicode.Scalar(0x1F600)!.properties.isEmoji)
+        }
+        """
+        testFormatting(for: input, rule: .noForceUnwrapInTests)
+    }
+
+    func testForceUnwrapOfCallWithNonLiteralArgumentsConverted() {
+        let input = """
+        import XCTest
+
+        class TestCase: XCTestCase {
+            func testURLs() {
+                let first = URL(string: path)!
+                let second = URL(string: "https://\\(host)")!
+                let third = URL(string: "https://example.com" + path)!
+                let fourth = URL(string: "https://example.com")!.host!
+            }
+        }
+        """
+        let output = """
+        import XCTest
+
+        class TestCase: XCTestCase {
+            func testURLs() throws {
+                let first = try XCTUnwrap(URL(string: path))
+                let second = try XCTUnwrap(URL(string: "https://\\(host)"))
+                let third = try XCTUnwrap(URL(string: "https://example.com" + path))
+                let fourth = try XCTUnwrap(URL(string: "https://example.com")!.host)
+            }
+        }
+        """
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests)
+    }
+
+    func testForceUnwrapOfOtherCallWithLiteralArgumentsConverted() {
+        let input = """
+        import XCTest
+
+        class TestCase: XCTestCase {
+            func testOtherCalls() {
+                let image = UIImage(named: "icon")!
+                let link = page.URL(string: "https://example.com")!
+                let value = makeValue().URL(string: "https://example.com")!
+            }
+        }
+        """
+        let output = """
+        import XCTest
+
+        class TestCase: XCTestCase {
+            func testOtherCalls() throws {
+                let image = try XCTUnwrap(UIImage(named: "icon"))
+                let link = try XCTUnwrap(page.URL(string: "https://example.com"))
+                let value = try XCTUnwrap(makeValue().URL(string: "https://example.com"))
+            }
+        }
+        """
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests)
+    }
+
+    func testLiteralForceUnwrapInsideLongerExpressionPreserved() {
+        let input = """
+        import XCTest
+
+        class TestCase: XCTestCase {
+            func testHosts() {
+                let first = (URL(string: "https://example.com")!).host!
+                let second = [URL(string: "https://example.com")!][0].host!
+                let third = (URL(string: "https://example.com")! as URL).host!
+            }
+        }
+        """
+        let output = """
+        import XCTest
+
+        class TestCase: XCTestCase {
+            func testHosts() throws {
+                let first = try XCTUnwrap((URL(string: "https://example.com")!).host)
+                let second = try XCTUnwrap([URL(string: "https://example.com")!][0].host)
+                let third = try XCTUnwrap((URL(string: "https://example.com")! as URL).host)
+            }
+        }
+        """
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests)
+    }
+
+    func testLiteralForceUnwrapInsideLongerExpressionPreservedInSwiftTesting() {
+        let input = """
+        import Testing
+
+        @Test func hosts() {
+            let url = [URL(string: "https://example.com")!].first!
+        }
+        """
+        let output = """
+        import Testing
+
+        @Test func hosts() throws {
+            let url = try #require([URL(string: "https://example.com")!].first)
+        }
+        """
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests)
+    }
+
+    func testCustomLiteralForceUnwraps() {
+        let input = #"""
+        import XCTest
+
+        class TestCase: XCTestCase {
+            func testVersions() {
+                let a = Version("1.2.3")!
+                let b = Version(major: 1, minor: -2, beta: true)!
+                let c = Version(#"1.0"#, 0x1F, 1000, 1.5)!
+                let d = Version("""
+                1.0
+                """)!
+                let e = Unicode.Scalar(0x1F600)!
+                let f = Version()!
+                let g = Version(major: count)!
+                let h = Version(nil)!
+            }
+        }
+        """#
+        let output = #"""
+        import XCTest
+
+        class TestCase: XCTestCase {
+            func testVersions() throws {
+                let a = Version("1.2.3")!
+                let b = Version(major: 1, minor: -2, beta: true)!
+                let c = Version(#"1.0"#, 0x1F, 1000, 1.5)!
+                let d = Version("""
+                1.0
+                """)!
+                let e = Unicode.Scalar(0x1F600)!
+                let f = try XCTUnwrap(Version())
+                let g = try XCTUnwrap(Version(major: count))
+                let h = try XCTUnwrap(Version(nil))
+            }
+        }
+        """#
+        let options = FormatOptions(literalForceUnwraps: ["Version", "Unicode.Scalar"])
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests, options: options)
+    }
+
+    func testAwaitedForceUnwrapNotWrappedInXCTUnwrap() {
+        let input = """
+        import XCTest
+
+        class TestCase: XCTestCase {
+            func test_something() async throws {
+                let value = await client!.fetch()
+                let response = try await middleware!.handle(request)
+            }
+        }
+        """
+        testFormatting(for: input, rule: .noForceUnwrapInTests)
+    }
+
+    func testAsyncLetForceUnwrapUnchanged() {
+        let input = """
+        import XCTest
+
+        class TestCase: XCTestCase {
+            func test_something() async {
+                async let value = client!.fetch()
+                await print(value)
+            }
+        }
+        """
+        testFormatting(for: input, rule: .noForceUnwrapInTests)
+    }
+
+    func testAsyncLetForceUnwrapUnchangedInSwiftTesting() {
+        let input = """
+        import Testing
+
+        struct TestCase {
+            @Test func something() async {
+                async let value = client!.fetch()
+                await print(value)
+            }
+        }
+        """
+        testFormatting(for: input, rule: .noForceUnwrapInTests)
+    }
+
+    func testForceUnwrapNearAwaitConverted() {
+        let input = """
+        import XCTest
+
+        class TestCase: XCTestCase {
+            func test_something() async {
+                await client!.run()
+                let value = await process(foo!.bar)
+            }
+        }
+        """
+        let output = """
+        import XCTest
+
+        class TestCase: XCTestCase {
+            func test_something() async throws {
+                await client?.run()
+                let value = await process(try XCTUnwrap(foo?.bar))
+            }
+        }
+        """
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests, exclude: [.hoistTry])
+    }
+
+    func testAwaitedForceUnwrapWrappedInRequire() {
+        let input = """
+        import Testing
+
+        struct TestCase {
+            @Test func something() async {
+                let value = await client!.fetch()
+            }
+        }
+        """
+        let output = """
+        import Testing
+
+        struct TestCase {
+            @Test func something() async throws {
+                let value = try #require(await client?.fetch())
+            }
+        }
+        """
+        testFormatting(for: input, output, rule: .noForceUnwrapInTests)
     }
 }

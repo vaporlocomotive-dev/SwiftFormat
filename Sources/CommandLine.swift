@@ -230,6 +230,7 @@ func printHelp(as type: CLI.OutputType) {
     --timeout          \(stripMarkdown(Descriptors.timeout.help))
     --min-version      The minimum SwiftFormat version to be used for these files
     --cache            Path to cache file, or "clear" or "ignore" the default cache
+    --project-index    Project symbol indexing: "auto" (default) or "disabled"
     --snapshot         Path to snapshot file (defaults to .swiftformat-snapshot)
     --dry-run          Run in "dry" mode (without actually changing any files)
     --lint             Return an error for unformatted input, and list violations
@@ -789,27 +790,13 @@ func processArguments(_ args: [String], environment: [String: String] = [:], in 
         }
 
         // Cache path
-        var cacheURL: URL?
-        let defaultCacheFileName = "swiftformat.cache"
+        var cacheLocation = CacheLocation.disabled
         let manager = FileManager.default
-        func setDefaultCacheURL() {
-            let cacheDirectory = { () -> URL in
-                #if os(macOS)
-                    if let cachePath = NSSearchPathForDirectoriesInDomains(
-                        .cachesDirectory, .userDomainMask, true
-                    ).first {
-                        return URL(fileURLWithPath: cachePath)
-                    }
-                #endif
-                if #available(macOS 10.12, *) {
-                    return FileManager.default.temporaryDirectory
-                } else {
-                    return URL(fileURLWithPath: "/var/tmp/")
-                }
-            }().appendingPathComponent("com.charcoaldesign.swiftformat")
+        func setDefaultCacheLocation() {
+            let cacheDirectory = defaultCacheDirectory()
             do {
                 try manager.createDirectory(at: cacheDirectory, withIntermediateDirectories: true, attributes: nil)
-                cacheURL = cacheDirectory.appendingPathComponent(defaultCacheFileName)
+                cacheLocation = .projectScoped(cacheDirectory)
             } catch {
                 errors.append(FormatError.writing("Failed to create cache directory at \(cacheDirectory.path)"))
             }
@@ -821,26 +808,31 @@ func processArguments(_ args: [String], environment: [String: String] = [:], in 
             case "ignore":
                 break
             case "clear":
-                setDefaultCacheURL()
-                if let cacheURL, manager.fileExists(atPath: cacheURL.path) {
-                    do {
-                        try manager.removeItem(at: cacheURL)
-                    } catch {
-                        errors.append(FormatError.writing("Failed to delete cache file at \(cacheURL.path)"))
-                    }
-                }
+                setDefaultCacheLocation()
+                errors += clearCache(in: defaultCacheDirectory())
             default:
-                cacheURL = try parsePath(cache, for: "--cache", in: directory)
-                guard cacheURL != nil else {
-                    throw FormatError.options("Invalid --cache value '\(cache)'")
-                }
+                var cacheURL = try parsePath(cache, for: "--cache", in: directory)
                 var isDirectory: ObjCBool = false
-                if manager.fileExists(atPath: cacheURL!.path, isDirectory: &isDirectory), isDirectory.boolValue {
-                    cacheURL = cacheURL!.appendingPathComponent(defaultCacheFileName)
+                if manager.fileExists(atPath: cacheURL.path, isDirectory: &isDirectory), isDirectory.boolValue {
+                    cacheURL = cacheURL.appendingPathComponent(defaultCacheFileName)
                 }
+                cacheLocation = .explicit(cacheURL)
             }
         } else {
-            setDefaultCacheURL()
+            setDefaultCacheLocation()
+        }
+
+        let projectIndexMode: ProjectIndexMode
+        if let value = args["project-index"] {
+            guard !value.isEmpty else {
+                throw FormatError.options("--project-index option expects a value")
+            }
+            guard let mode = ProjectIndexMode(rawValue: value) else {
+                throw FormatError.options("Invalid --project-index value '\(value)'")
+            }
+            projectIndexMode = mode
+        } else {
+            projectIndexMode = .auto
         }
 
         func printRunningMessage() {
@@ -999,7 +991,8 @@ func processArguments(_ args: [String], environment: [String: String] = [:], in 
                                                   dryrun: dryrun,
                                                   lint: lint,
                                                   lenient: lenient,
-                                                  cacheURL: cacheURL,
+                                                  cacheLocation: cacheLocation,
+                                                  projectIndexMode: projectIndexMode,
                                                   snapshotMode: snapshotMode,
                                                   reporter: reporter,
                                                   logger: logger)
@@ -1115,6 +1108,44 @@ func inferOptions(from inputURLs: [URL], options: FileOptions) -> (Int, FormatOp
     return (filesParsed, inferFormatOptions(from: tokens), errors)
 }
 
+extension Unicode.Scalar {
+    static let byteOrderMark: Self = "\u{FEFF}"
+}
+
+extension String {
+    /// Whether the first Unicode scalar is U+FEFF.
+    var hasLeadingByteOrderMark: Bool {
+        unicodeScalars.first == .byteOrderMark
+    }
+}
+
+/// Reads a source file using Foundation's encoding detection.
+func readSourceFile(at url: URL) throws -> String {
+    #if canImport(Darwin)
+        var encoding = String.Encoding.utf8
+
+        // Asking Foundation for the encoding lets it return native UTF-8 directly.
+        // Older versions can leave the byte order mark in the decoded string.
+        // Fall back to the original reader in that case.
+        if let source = try? String(contentsOf: url, usedEncoding: &encoding),
+           encoding == .utf8,
+           !source.hasLeadingByteOrderMark
+        {
+            return contiguousUTF8(source)
+        }
+    #endif
+    return try contiguousUTF8(String(contentsOf: url))
+}
+
+private func contiguousUTF8(_ source: String) -> String {
+    // Convert bridged strings in bulk before hashing or tokenizing them byte by byte.
+    // On Darwin, Data round trip is ~7x faster than makeContiguousUTF8() for a bridged Unicode string.
+    guard !source.isContiguousUTF8, let data = source.data(using: .utf8) else {
+        return source
+    }
+    return String(decoding: data, as: UTF8.self)
+}
+
 func computeHash(_ source: String) -> String {
     var count = 0
     var hash: UInt64 = 5381
@@ -1125,8 +1156,208 @@ func computeHash(_ source: String) -> String {
     return "\(count)\(hash)"
 }
 
+private struct SwiftFormatCache: Codable {
+    var cacheVersion = 1
+    var swiftFormatVersion = version
+    var projectIndexVersion = SourceFileIndex.cacheVersion
+    var formatting = [String: [String: String]]()
+    var projectIndexDependencies = [String: [String: ProjectIndexDependency]]()
+    var isDirty = false
+
+    init(isDirty: Bool = false) {
+        self.isDirty = isDirty
+    }
+
+    private var configurationsByPath: [String: Set<String>]?
+
+    private enum CodingKeys: String, CodingKey {
+        case cacheVersion, swiftFormatVersion, projectIndexVersion, formatting, projectIndexDependencies
+    }
+
+    mutating func setFormattingHash(
+        _ contentHash: String,
+        for path: String,
+        configurationHash: String,
+        projectIndexDependency: ProjectIndexDependency?
+    ) {
+        // File header replacements can give each file a different configuration. Index the
+        // stored configurations once so updating each file doesn't scan the entire cache.
+        if configurationsByPath == nil {
+            var configurations = [String: Set<String>]()
+            for (hash, files) in formatting {
+                for path in files.keys {
+                    configurations[path, default: []].insert(hash)
+                }
+            }
+            configurationsByPath = configurations
+        }
+        for hash in configurationsByPath?[path] ?? [] where hash != configurationHash {
+            isDirty = true
+            formatting[hash]?[path] = nil
+            projectIndexDependencies[hash]?[path] = nil
+            if formatting[hash]?.isEmpty == true {
+                formatting[hash] = nil
+            }
+            if projectIndexDependencies[hash]?.isEmpty == true {
+                projectIndexDependencies[hash] = nil
+            }
+        }
+        if formatting[configurationHash]?[path] != contentHash ||
+            projectIndexDependencies[configurationHash]?[path] != projectIndexDependency
+        {
+            isDirty = true
+        }
+        formatting[configurationHash, default: [:]][path] = contentHash
+        projectIndexDependencies[configurationHash, default: [:]][path] = projectIndexDependency
+        if projectIndexDependencies[configurationHash]?.isEmpty == true {
+            projectIndexDependencies[configurationHash] = nil
+        }
+        configurationsByPath?[path] = [configurationHash]
+    }
+}
+
+/// File-local summaries are stored separately, so a local rule never decodes the whole project cache.
+private final class ProjectIndexCache {
+    struct Cache: Codable {
+        var projectIndexVersion = SourceFileIndex.cacheVersion
+        var formatterVersion: String? = swiftFormatVersion
+        var sourceIndexes = [String: SourceFileIndex]()
+        var isDirty = false
+
+        private enum CodingKeys: String, CodingKey {
+            case projectIndexVersion, formatterVersion, sourceIndexes
+        }
+    }
+
+    private let lock = NSLock()
+    private var values = [URL: Cache]()
+    private var legacyValues = [URL: Cache]()
+
+    private func fileURL(for key: String, cacheURL: URL) -> URL {
+        projectIndexFilesURL(for: cacheURL).appendingPathComponent(computeHash(key)).appendingPathExtension("json")
+    }
+
+    private func loadCache(at url: URL) {
+        guard values[url] == nil else { return }
+        let cache = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(Cache.self, from: $0) }
+        values[url] = cache?.projectIndexVersion == SourceFileIndex.cacheVersion && cache?.formatterVersion == swiftFormatVersion ? cache : Cache()
+    }
+
+    func legacyIndex(for key: String, cacheURL: URL) -> SourceFileIndex? {
+        lock.lock()
+        defer { lock.unlock() }
+        if legacyValues[cacheURL] == nil {
+            let cache = (try? Data(contentsOf: projectIndexCacheURL(for: cacheURL)))
+                .flatMap { try? JSONDecoder().decode(Cache.self, from: $0) }
+            legacyValues[cacheURL] = cache?.projectIndexVersion == SourceFileIndex.cacheVersion ? cache : Cache()
+        }
+        return legacyValues[cacheURL]?.sourceIndexes[key]
+    }
+
+    func index(for key: String, cacheURL: URL) -> SourceFileIndex? {
+        lock.lock()
+        defer { lock.unlock() }
+        let url = fileURL(for: key, cacheURL: cacheURL)
+        loadCache(at: url)
+        return values[url]?.sourceIndexes[key]
+    }
+
+    func setIndex(_ index: SourceFileIndex, for key: String, cacheURL: URL) {
+        lock.lock()
+        defer { lock.unlock() }
+        let url = fileURL(for: key, cacheURL: cacheURL)
+        loadCache(at: url)
+        if values[url]?.sourceIndexes[key] != index {
+            values[url]?.sourceIndexes = [key: index]
+            values[url]?.isDirty = true
+        }
+    }
+
+    func save() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        for (url, cache) in values where cache.isDirty {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(cache).write(to: url, options: .atomic)
+            values[url]?.isDirty = false
+        }
+    }
+}
+
+func projectIndexFilesURL(for cacheURL: URL) -> URL {
+    cacheURL.appendingPathExtension("index-files")
+}
+
+func projectIndexCacheURL(for cacheURL: URL) -> URL {
+    cacheURL.appendingPathExtension("index")
+}
+
+enum CacheLocation {
+    case disabled
+    case explicit(URL)
+    case projectScoped(URL)
+
+    func url(for root: ProjectRoot) -> URL? {
+        switch self {
+        case .disabled:
+            return nil
+        case let .explicit(url):
+            return url
+        case let .projectScoped(directory):
+            return defaultCacheURL(for: root, in: directory)
+        }
+    }
+}
+
+let defaultCacheFileName = "swiftformat.cache"
+let projectCacheFilePrefix = "swiftformat-"
+
+func defaultCacheURL(for root: ProjectRoot, in directory: URL) -> URL {
+    let name: String
+    switch root.kind {
+    case .swiftPackage, .xcodeProject, .gitRepository:
+        name = "\(projectCacheFilePrefix)\(computeHash(root.url.standardizedFileURL.path)).cache"
+    case .directory:
+        name = "\(projectCacheFilePrefix)unclassified.cache"
+    }
+    return directory.appendingPathComponent(name)
+}
+
+/// Removes only SwiftFormat's default cache files and their associated directories.
+func clearCache(in directory: URL) -> [Error] {
+    let manager = FileManager.default
+    var errors = [Error]()
+    for url in (try? manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [] {
+        let cache = ["index", "index-tables", "index-files"].contains(url.pathExtension) ? url.deletingPathExtension() : url
+        guard cache.lastPathComponent == defaultCacheFileName ||
+            (cache.lastPathComponent.hasPrefix(projectCacheFilePrefix) && cache.pathExtension == "cache") else { continue }
+        do { try manager.removeItem(at: url) }
+        catch { errors.append(FormatError.writing("Failed to delete cache file at \(url.path)")) }
+    }
+    return errors
+}
+
+func defaultCacheDirectory() -> URL {
+    let baseURL: URL = {
+        #if os(macOS)
+            if let cachePath = NSSearchPathForDirectoriesInDomains(
+                .cachesDirectory, .userDomainMask, true
+            ).first {
+                return URL(fileURLWithPath: cachePath)
+            }
+        #endif
+        if #available(macOS 10.12, *) {
+            return FileManager.default.temporaryDirectory
+        } else {
+            return URL(fileURLWithPath: "/var/tmp/")
+        }
+    }()
+    return baseURL.appendingPathComponent("com.charcoaldesign.swiftformat")
+}
+
 func applyRules(_ source: String, tokens: [Token]? = nil, options: Options, lineRange: ClosedRange<Int>?,
-                verbose: Bool, lint: Bool, reporter: Reporter?, logger: Logger? = nil) throws -> [Token]
+                verbose: Bool, lint: Bool, reporter: Reporter?, logger: Logger? = nil,
+                context: FormattingContext = .empty) throws -> [Token]
 {
     // Parse source
     var tokens = tokens ?? tokenize(source)
@@ -1148,7 +1379,8 @@ func applyRules(_ source: String, tokens: [Token]? = nil, options: Options, line
         rules, to: tokens, with: formatOptions,
         trackChanges: lint || verbose || reporter != nil,
         range: range,
-        logger: logger
+        logger: logger,
+        context: context
     )
 
     // Display info
@@ -1172,6 +1404,25 @@ func applyRules(_ source: String, tokens: [Token]? = nil, options: Options, line
     return tokens
 }
 
+/// Calls `body` once for each index in `0 ..< iterations`, concurrently. If `maxConcurrency` is nil,
+/// the number of concurrent calls is left to the system (roughly one per core).
+func concurrentPerform(iterations: Int, maxConcurrency: Int?, execute body: @escaping (Int) -> Void) {
+    guard let maxConcurrency else {
+        DispatchQueue.concurrentPerform(iterations: iterations, execute: body)
+        return
+    }
+    // Uses an operation queue rather than gating `concurrentPerform` with a semaphore, as blocking
+    // pool threads while waiting for a slot could starve the threads that `applyRules` runs rules on.
+    let queue = OperationQueue()
+    queue.name = "swiftformat.files"
+    queue.qualityOfService = .userInitiated
+    queue.maxConcurrentOperationCount = maxConcurrency
+    for index in 0 ..< iterations {
+        queue.addOperation { body(index) }
+    }
+    queue.waitUntilAllOperationsAreFinished()
+}
+
 func processInput(_ inputURLs: [URL],
                   andWriteToOutput outputURL: URL?,
                   options: Options,
@@ -1183,11 +1434,58 @@ func processInput(_ inputURLs: [URL],
                   dryrun: Bool,
                   lint: Bool,
                   lenient _: Bool,
-                  cacheURL: URL?,
+                  cacheLocation: CacheLocation,
+                  projectIndexMode: ProjectIndexMode,
                   snapshotMode: SnapshotMode,
                   reporter: Reporter?,
                   logger: Logger? = nil) -> (OutputFlags, [Error])
 {
+    // Logging skipped files
+    var outputFlags: OutputFlags = (0, 0, 0, 0)
+    let skippedHandler: FileEnumerationHandler? = verbose ? { inputURL, _, _ in
+        print("Skipping \(inputURL.path)", as: .info)
+        print("-- ignored", as: .warning)
+        return {}
+    } : { _, _, _ in
+        { outputFlags.filesSkipped += 1 }
+    }
+    // Resolve paths, output destinations, directory configuration and file metadata once.
+    var inputFiles = [(input: URL, output: URL, options: Options)]()
+    let enumerationErrors = enumerateFiles(
+        withInputURLs: inputURLs, outputURL: outputURL, options: options,
+        concurrent: !verbose, maxConcurrentFiles: maxConcurrentFiles, logger: logger, skipped: skippedHandler
+    ) { input, output, options in
+        { inputFiles.append((input, output, options)) }
+    }
+    guard enumerationErrors.isEmpty else { return (outputFlags, enumerationErrors) }
+
+    func processFiles(_ handler: @escaping (Int, URL, URL, Options) throws -> () throws -> Void) -> [Error] {
+        let lock = NSLock()
+        var completions = [() throws -> Void]()
+        func process(_ index: Int) {
+            let file = inputFiles[index]
+            let completion: () throws -> Void
+            do { completion = try handler(index, file.input, file.output, file.options) }
+            catch { completion = { throw error } }
+            lock.lock()
+            completions.append(completion)
+            lock.unlock()
+        }
+        if verbose {
+            for index in inputFiles.indices {
+                process(index)
+            }
+        } else {
+            concurrentPerform(iterations: inputFiles.count, maxConcurrency: maxConcurrentFiles, execute: process)
+        }
+        var errors = [Error]()
+        for completion in completions {
+            do { try completion() }
+            catch { errors.append(error) }
+        }
+        return errors
+    }
+
     // Discover and load snapshots before formatting, so an invalid snapshot can't result in partial changes.
     var snapshotURLByInputURL = [URL: URL]()
     var snapshotStates = [URL: SnapshotState]()
@@ -1196,23 +1494,11 @@ func processInput(_ inputURLs: [URL],
     case let .explicit(snapshotURL):
         snapshotURLs = [snapshotURL.standardizedFileURL]
     case let .discover(defaultURL):
-        var inputFileURLs = [URL]()
-        let discoveryErrors = enumerateFiles(
-            withInputURLs: inputURLs,
-            options: options,
-            concurrent: !verbose,
-            maxConcurrentFiles: maxConcurrentFiles,
-            logger: logger
-        ) { inputURL, _, _ in
-            { inputFileURLs.append(inputURL.standardizedFileURL) }
-        }
-        guard discoveryErrors.isEmpty else {
-            return ((0, 0, 0, 0), discoveryErrors)
-        }
         var discoveredSnapshotURLs = Set<URL>()
         // Inputs in the same directory encounter the same snapshots, so each directory is only searched once.
         var encounteredURLsByDirectory = [URL: [URL]]()
-        for inputURL in inputFileURLs {
+        for file in inputFiles {
+            let inputURL = file.input.standardizedFileURL
             let directory = inputURL.deletingLastPathComponent()
             let encounteredURLs = encounteredURLsByDirectory[directory] ?? encounteredSnapshotURLs(for: inputURL)
             encounteredURLsByDirectory[directory] = encounteredURLs
@@ -1240,37 +1526,49 @@ func processInput(_ inputURLs: [URL],
         return ((0, 0, 0, 0), [error])
     }
 
-    // Load cache
-    let cacheDirectory = cacheURL?.deletingLastPathComponent().absoluteURL
-    var cache: [String: String]?
-    var cacheIsDirty = false
-    if let cacheURL {
-        if let data = try? Data(contentsOf: cacheURL),
-           let decodedCache = try? JSONDecoder().decode([String: String].self, from: data)
-        {
-            cache = decodedCache
-        } else {
-            cache = [:]
-            cacheIsDirty = true
+    // Load the explicit cache, or one default cache for each project represented by the inputs.
+    let projectRoots = findProjectRoots(for: inputURLs)
+    let cacheURLsByRoot = Dictionary(uniqueKeysWithValues: projectRoots.compactMap { root in
+        cacheLocation.url(for: root).map { (root, $0.standardizedFileURL) }
+    })
+    var caches = [URL: SwiftFormatCache]()
+    for cacheURL in Set(cacheURLsByRoot.values) {
+        var cache = (try? Data(contentsOf: cacheURL))
+            .flatMap { try? JSONDecoder().decode(SwiftFormatCache.self, from: $0) } ?? SwiftFormatCache(isDirty: true)
+        if cache.cacheVersion != 1 {
+            cache = SwiftFormatCache(isDirty: true)
         }
+        if cache.swiftFormatVersion != version {
+            cache.isDirty = true
+            cache.swiftFormatVersion = version
+            cache.formatting.removeAll()
+        }
+        if cache.projectIndexVersion != SourceFileIndex.cacheVersion {
+            cache.isDirty = true
+            cache.projectIndexVersion = SourceFileIndex.cacheVersion
+            cache.formatting.removeAll()
+            cache.projectIndexDependencies.removeAll()
+        }
+        caches[cacheURL] = cache
+    }
+    func cacheURL(for root: ProjectRoot) -> URL? {
+        cacheURLsByRoot[root]
+    }
+    func cacheURL(for inputURL: URL) -> URL? {
+        let inputPath = inputURL.standardizedFileURL.path
+        let root = projectRoots
+            .filter { inputPath == $0.url.path || inputPath.hasPrefix($0.url.path + "/") }
+            .max { $0.url.path.count < $1.url.path.count }
+        return root.flatMap(cacheURL(for:))
+    }
+    func cacheKey(for inputURL: URL, cacheURL: URL) -> String {
+        var path = inputURL.standardizedFileURL.path
+        let cacheDirectory = cacheURL.deletingLastPathComponent().absoluteURL
+        let commonPrefix = path.commonPrefix(with: cacheDirectory.path)
+        path = String(path[commonPrefix.endIndex ..< path.endIndex])
+        return path
     }
 
-    func updateCache(_ value: String?, for key: String) {
-        if cache?[key] != value {
-            cache?[key] = value
-            cacheIsDirty = true
-        }
-    }
-
-    // Logging skipped files
-    var outputFlags: OutputFlags = (0, 0, 0, 0)
-    let skippedHandler: FileEnumerationHandler? = verbose ? { inputURL, _, _ in
-        print("Skipping \(inputURL.path)", as: .info)
-        print("-- ignored", as: .warning)
-        return {}
-    } : { _, _, _ in
-        { outputFlags.filesSkipped += 1 }
-    }
     // Swift version
     var shownWarnings = Set<String>()
     var showedConfigurationWarnings = false
@@ -1311,6 +1609,107 @@ func processInput(_ inputURLs: [URL],
         result.formatOptions?.fileInfo = options.formatOptions?.fileInfo ?? .init()
         return result
     }
+
+    // Preserve the original contents of files being formatted. A project index may be requested
+    // after another formatting worker has finished, so it must not read a partially updated project.
+    var inputSourceSnapshots = [String: String]()
+    var inputSourceHashes = [String: String]()
+    var localFunctionReferencePaths = Set<String>()
+    if projectIndexMode == .auto {
+        let snapshotErrors = processFiles { index, inputURL, _, options in
+            guard let input = try? readSourceFile(at: inputURL) else {
+                throw FormatError.reading("Failed to read file \(inputURL.path)")
+            }
+            var options = try applyOverrides(to: options, for: inputURL)
+            try options.addFilterArguments(path: inputURL.path, source: input, logger: logger)
+            let rules = options.rules ?? defaultRules
+            let requiresLocalFunctionReferences = inputURL.pathExtension == "swift" &&
+                rules.contains(FormatRule.redundantOverload.name) &&
+                (options.formatOptions ?? .default).overloadVisibility == .file
+            let path = inputURL.standardizedFileURL.path
+            let hash = computeHash(input)
+            return {
+                inputSourceHashes[path] = hash
+                inputFiles[index].options = options
+                inputSourceSnapshots[path] = input
+                if requiresLocalFunctionReferences {
+                    localFunctionReferencePaths.insert(path)
+                }
+            }
+        }
+        guard snapshotErrors.isEmpty else {
+            return ((0, 0, 0, 0), snapshotErrors)
+        }
+    }
+
+    let projectIndexCache = ProjectIndexCache()
+    let projectIndexSnapshotCache = ProjectIndexSnapshotCache(
+        cacheURL: cacheURLsByRoot.values.sorted { $0.path < $1.path }.first,
+        roots: projectRoots
+    )
+    let projectModuleCache = ProjectModuleCache(
+        cacheURL: cacheURLsByRoot.values.sorted { $0.path < $1.path }.first,
+        roots: projectRoots
+    )
+    var projectSources: [String: String]?
+    var projectSourceHashes: [String: String]?
+    var discoveredProjectFiles: [(URL, ProjectRoot)]?
+    var moduleIdentifiersByRoot: [ProjectRoot: [String: Set<String>]]?
+    let projectIndexProvider: ProjectIndexProvider? = projectIndexMode == .auto ? ProjectIndexProvider { [projectIndexSnapshotCache] features in
+        let discoveredFiles: [(URL, ProjectRoot)]
+        if let cached = discoveredProjectFiles {
+            discoveredFiles = cached
+        } else {
+            var discoveredFilesByPath = [String: (URL, ProjectRoot)]()
+            for root in projectRoots {
+                for fileURL in discoverSourceFiles(in: root) {
+                    let path = fileURL.path
+                    if let existing = discoveredFilesByPath[path],
+                       existing.1.url.path.count >= root.url.path.count
+                    {
+                        continue
+                    }
+                    discoveredFilesByPath[path] = (fileURL, root)
+                }
+            }
+            discoveredFiles = discoveredFilesByPath.keys.sorted().map { discoveredFilesByPath[$0]! }
+            discoveredProjectFiles = discoveredFiles
+        }
+        // Hash sources once for both snapshot validation and rebuilding. Keep their contents so a
+        // lazy table recovery cannot observe a partially formatted project.
+        if projectSources == nil {
+            let lock = NSLock()
+            var sources = [String: String]()
+            var hashes = [String: String]()
+            DispatchQueue.concurrentPerform(iterations: discoveredFiles.count) { i in
+                let url = discoveredFiles[i].0
+                guard let source = inputSourceSnapshots[url.path] ?? (try? readSourceFile(at: url)) else { return }
+                let hash = inputSourceHashes[url.path] ?? computeHash(source)
+                lock.lock()
+                sources[url.path] = source
+                hashes[url.path] = hash
+                lock.unlock()
+            }
+            projectSources = sources
+            projectSourceHashes = hashes
+        }
+        let sources = projectSources!
+        let sourceHashes = projectSourceHashes!
+        let configurationHashes = projectIndexConfigurationHashes(for: projectRoots)
+        let rootsByPath = Dictionary(uniqueKeysWithValues: discoveredFiles.map { ($0.0.path, $0.1) })
+        return projectIndexSnapshotCache.index(sources: sources, hashes: sourceHashes, configuration: configurationHashes, features: features, localReferences: localFunctionReferencePaths, modules: {
+            if moduleIdentifiersByRoot == nil {
+                let filesByRoot = Dictionary(grouping: discoveredFiles, by: \.1)
+                moduleIdentifiersByRoot = filesByRoot.mapValues { moduleIdentifiers(for: $0.map(\.0), in: $0[0].1, cache: projectModuleCache) }
+            }
+            return moduleIdentifiersByRoot!.values.reduce(into: [:]) { $0.merge($1) { $0.union($1) } }
+        }, legacy: { path in
+            guard let root = rootsByPath[path],
+                  let url = cacheURL(for: root) else { return nil }
+            return projectIndexCache.legacyIndex(for: cacheKey(for: URL(fileURLWithPath: path), cacheURL: url), cacheURL: url)
+        })
+    } : nil
+
     // Format files
     func fileHandler(
         _ inputURL: URL,
@@ -1328,7 +1727,7 @@ func processInput(_ inputURLs: [URL],
         if inputURL == snapshotURL {
             return { outputFlags.filesSkipped += 1 }
         }
-        guard let input = try? String(contentsOf: inputURL) else {
+        guard let input = inputSourceSnapshots[inputURL.path] ?? (try? readSourceFile(at: inputURL)) else {
             throw FormatError.reading("Failed to read file \(inputURL.path)")
         }
         let inputSnapshotKey: String?
@@ -1340,7 +1739,16 @@ func processInput(_ inputURLs: [URL],
         } else {
             inputSnapshotKey = nil
         }
-        let inputHash = snapshotURL == nil ? nil : computeHash(input)
+        var originalHash = inputSourceHashes[inputURL.path]
+        func originalSourceHash() -> String {
+            if let originalHash {
+                return originalHash
+            }
+            let hash = computeHash(input)
+            originalHash = hash
+            return hash
+        }
+        let inputHash = snapshotURL == nil ? nil : originalSourceHash()
         if let snapshotURL,
            let inputSnapshotKey,
            snapshotStates[snapshotURL]?.isCreating == true
@@ -1361,8 +1769,11 @@ func processInput(_ inputURLs: [URL],
             return { outputFlags.filesSkipped += 1 }
         }
         // Override options
-        var options = try applyOverrides(to: options, for: inputURL)
-        try options.addFilterArguments(path: inputURL.path, source: input, logger: logger)
+        var options = options
+        if projectIndexMode != .auto {
+            options = try applyOverrides(to: options, for: inputURL)
+            try options.addFilterArguments(path: inputURL.path, source: input, logger: logger)
+        }
         // Compute warnings before the serial completion handlers.
         let configurationWarnings = warningsForArguments(
             argumentsFor(options, excludingDefaults: true), ignoreUnusedOptions: true
@@ -1371,24 +1782,54 @@ func processInput(_ inputURLs: [URL],
         let range = lineRange.map { "\($0.lowerBound),\($0.upperBound);" } ?? ""
         // Check cache
         let rules = options.rules ?? defaultRules
-        let cachePrefix: String = cache == nil ? "" : {
-            let configHash = computeHash("\(formatOptions)\(range)\(rules.sorted().joined(separator: ","))")
-            return "\(version);\(configHash);"
-        }()
-        let cacheKey: String = {
-            var path = inputURL.absoluteURL.path
-            if let cacheDirectory {
-                let commonPrefix = path.commonPrefix(with: cacheDirectory.path)
-                path = String(path[commonPrefix.endIndex ..< path.endIndex])
-            }
-            return path
-        }()
+        let projectIndexAccess = ProjectIndexAccess(provider: projectIndexProvider)
+        let requiresLocalFunctionReferences = inputURL.pathExtension == "swift" &&
+            rules.contains(FormatRule.redundantOverload.name) &&
+            (formatOptions.overloadVisibility == .file || projectIndexProvider == nil)
+        let fileCacheURL = cacheURL(for: inputURL)
+        let configurationHash: String? = fileCacheURL.map { _ in
+            computeHash("\(formatOptions)\(range)\(rules.sorted().joined(separator: ","))")
+        }
+        let cacheKey = fileCacheURL.map { cacheKey(for: inputURL, cacheURL: $0) }
         do {
             var cacheHash: String?
             var sourceHash: String?
-            if let cacheEntry = cache?[cacheKey], cacheEntry.hasPrefix(cachePrefix) {
-                cacheHash = String(cacheEntry[cachePrefix.endIndex...])
-                sourceHash = computeHash(input)
+            var cachedProjectIndexDependency: ProjectIndexDependency?
+            if let fileCacheURL,
+               let cacheKey,
+               let configurationHash,
+               let cachedHash = caches[fileCacheURL]?.formatting[configurationHash]?[cacheKey]
+            {
+                sourceHash = originalSourceHash()
+                if cachedHash == sourceHash {
+                    let dependency = caches[fileCacheURL]?
+                        .projectIndexDependencies[configurationHash]?[cacheKey]
+                    let currentFingerprint = dependency.flatMap {
+                        projectIndexProvider?.index(requiring: $0.features)?.fingerprint(for: $0.features)
+                    }
+                    if dependency == nil || currentFingerprint == dependency?.fingerprint {
+                        cacheHash = cachedHash
+                        cachedProjectIndexDependency = dependency
+                    }
+                }
+            }
+            let sourceFileIndexAccess = SourceFileIndexAccess {
+                guard requiresLocalFunctionReferences else { return nil }
+                if let fileCacheURL,
+                   let cacheKey,
+                   let cached = projectIndexCache.index(for: cacheKey, cacheURL: fileCacheURL),
+                   cached.contentHash == originalSourceHash(),
+                   cached.includesFunctionReferences
+                {
+                    return cached
+                }
+                return makeSourceFileIndex(
+                    from: input,
+                    moduleIdentifiers: [],
+                    includeFunctionReferences: true,
+                    includeSymbolReferences: false,
+                    contentHash: originalSourceHash()
+                )
             }
             let output: String
             if let cacheHash, cacheHash == sourceHash {
@@ -1484,16 +1925,39 @@ func processInput(_ inputURLs: [URL],
                 // Regular swift file
                 let outputTokens = try applyRules(input, options: options, lineRange: lineRange,
                                                   verbose: verbose, lint: lint, reporter: reporter,
-                                                  logger: logger)
+                                                  logger: logger,
+                                                  context: FormattingContext(
+                                                      currentFileURL: inputURL,
+                                                      projectIndexAccess: projectIndexAccess,
+                                                      sourceFileIndexAccess: sourceFileIndexAccess
+                                                  ))
                 output = sourceCode(for: outputTokens)
                 if output != input {
                     sourceHash = nil
                 }
             }
-            let cacheValue = cache.map { _ in
-                // Only bother computing this if cache is enabled
-                cachePrefix + (sourceHash ?? computeHash(output))
+            var updatedLocalSourceIndex: SourceFileIndex?
+            if sourceFileIndexAccess.wasRequested {
+                updatedLocalSourceIndex = output == input ? sourceFileIndexAccess.index : makeSourceFileIndex(
+                    from: output,
+                    moduleIdentifiers: [],
+                    includeFunctionReferences: true,
+                    includeSymbolReferences: projectIndexAccess.dependency?
+                        .features.contains(.symbolReferences) == true
+                )
+            } else {
+                updatedLocalSourceIndex = nil
             }
+            if let moduleIdentifiers = projectIndexAccess.lastIndex?.files[inputURL.path]?.moduleIdentifiers,
+               !moduleIdentifiers.isEmpty
+            {
+                updatedLocalSourceIndex?.moduleIdentifiers = moduleIdentifiers
+            }
+            let cacheValue = configurationHash.map {
+                // Only bother computing this if cache is enabled
+                ($0, updatedLocalSourceIndex?.contentHash ?? sourceHash ?? (output == input ? originalSourceHash() : computeHash(output)))
+            }
+            let projectIndexDependency = cachedProjectIndexDependency ?? projectIndexAccess.dependency
             if outputURL.path.components(separatedBy: "/").contains("stdout") {
                 if !dryrun {
                     // Write to stdout
@@ -1519,7 +1983,21 @@ func processInput(_ inputURLs: [URL],
                 // No changes needed
                 return {
                     outputFlags.filesChecked += 1
-                    updateCache(cacheValue, for: cacheKey)
+                    if let fileCacheURL, let cacheKey, let cacheValue {
+                        caches[fileCacheURL, default: SwiftFormatCache()].setFormattingHash(
+                            cacheValue.1,
+                            for: cacheKey,
+                            configurationHash: cacheValue.0,
+                            projectIndexDependency: projectIndexDependency
+                        )
+                        if let updatedLocalSourceIndex {
+                            projectIndexCache.setIndex(
+                                updatedLocalSourceIndex,
+                                for: cacheKey,
+                                cacheURL: fileCacheURL
+                            )
+                        }
+                    }
                     showConfigurationWarnings(configurationWarnings, options: options)
                 }
             }
@@ -1538,7 +2016,21 @@ func processInput(_ inputURLs: [URL],
                     outputFlags.filesChecked += 1
                     outputFlags.filesFailed += 1
                     outputFlags.filesWritten += 1
-                    updateCache(cacheValue, for: cacheKey)
+                    if let fileCacheURL, let cacheKey, let cacheValue {
+                        caches[fileCacheURL, default: SwiftFormatCache()].setFormattingHash(
+                            cacheValue.1,
+                            for: cacheKey,
+                            configurationHash: cacheValue.0,
+                            projectIndexDependency: projectIndexDependency
+                        )
+                        if outputURL == inputURL, let sourceIndex = updatedLocalSourceIndex {
+                            projectIndexCache.setIndex(
+                                sourceIndex,
+                                for: cacheKey,
+                                cacheURL: fileCacheURL
+                            )
+                        }
+                    }
                     showConfigurationWarnings(configurationWarnings, options: options)
                 }
             }
@@ -1569,16 +2061,9 @@ func processInput(_ inputURLs: [URL],
             }
         }
     }
-    var errors = enumerateFiles(
-        withInputURLs: inputURLs,
-        outputURL: outputURL,
-        options: options,
-        concurrent: !verbose,
-        maxConcurrentFiles: maxConcurrentFiles,
-        logger: logger,
-        skipped: skippedHandler,
-        handler: fileHandler
-    )
+    var errors = processFiles { _, input, output, options in
+        try fileHandler(input, output, options)
+    }
     if verbose {
         var errorCount = errors.count
         errors = errors.filter { error in
@@ -1598,17 +2083,35 @@ func processInput(_ inputURLs: [URL],
             errors.append(FormatError.writing("\(errorCount) file\(errorCount == 1 ? "" : "s") could not be formatted"))
         }
     }
-    // Save cache
-    if outputFlags.filesChecked > 0, cacheIsDirty, let cache, let cacheURL, let cacheDirectory {
-        do {
-            let data = try JSONEncoder().encode(cache)
-            try data.write(to: cacheURL, options: .atomic)
-        } catch {
-            if FileManager.default.fileExists(atPath: cacheDirectory.path) {
-                errors.append(FormatError.writing("Failed to write cache file at \(cacheURL.path)"))
-            } else {
-                errors.append(FormatError.reading("Specified cache file directory does not exist: \(cacheDirectory.path)"))
+    // Save formatting hashes and source summaries independently, and only when changed.
+    if outputFlags.filesChecked > 0 {
+        func saveCache(_ cache: some Encodable, to cacheURL: URL) {
+            let cacheDirectory = cacheURL.deletingLastPathComponent()
+            do {
+                let data = try JSONEncoder().encode(cache)
+                try data.write(to: cacheURL, options: .atomic)
+            } catch {
+                if FileManager.default.fileExists(atPath: cacheDirectory.path) {
+                    errors.append(FormatError.writing("Failed to write cache file at \(cacheURL.path)"))
+                } else {
+                    errors.append(FormatError.reading("Specified cache file directory does not exist: \(cacheDirectory.path)"))
+                }
             }
+        }
+        for (cacheURL, cache) in caches where cache.isDirty {
+            saveCache(cache, to: cacheURL)
+        }
+        do {
+            try projectIndexCache.save()
+            try projectModuleCache.save()
+            if try projectIndexSnapshotCache.save() {
+                // The partitioned snapshot now owns the source summaries. Retire the legacy monolith.
+                for cacheURL in Set(cacheURLsByRoot.values) {
+                    try? FileManager.default.removeItem(at: projectIndexCacheURL(for: cacheURL))
+                }
+            }
+        } catch {
+            errors.append(FormatError.writing("Failed to write project index cache tables: \(error)"))
         }
     }
     // Save newly created snapshots
@@ -1650,6 +2153,11 @@ private struct Snapshot: Codable {
 
     var version = currentVersion
     var files = [String: String]()
+}
+
+enum ProjectIndexMode: String {
+    case auto
+    case disabled
 }
 
 enum SnapshotMode {

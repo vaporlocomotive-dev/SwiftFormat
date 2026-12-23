@@ -16,7 +16,31 @@ public extension FormatRule {
     ) { formatter in
         _ = formatter.options.selfRequired
         _ = formatter.options.explicitSelf
-        formatter.addOrRemoveSelf(static: false)
+        let projectMembers: ProjectIndex.MemberNamesByType = formatter.options.fragment ||
+            formatter.options.explicitSelf == .remove ? .empty :
+            formatter.currentFileURL.flatMap { fileURL in
+                formatter.projectIndex(requiring: [.declarations])?.memberNamesByType(visibleFrom: fileURL)
+            } ?? .empty
+        formatter.addOrRemoveSelf(
+            static: false,
+            additionalMembersByType: projectMembers.instance,
+            additionalClassMembersByType: projectMembers.staticOrClass,
+            isAdditionalDynamicMemberType: { name in
+                guard let fileURL = formatter.currentFileURL else { return false }
+                return formatter.projectIndex(requiring: [.declarations])?.isDynamicMemberLookupType(
+                    named: name,
+                    visibleFrom: fileURL
+                ) ?? false
+            },
+            isAdditionalSelfRequired: { index in
+                guard let fileURL = formatter.currentFileURL else { return false }
+                return formatter.projectIndex(requiring: [.declarations])?.isAutoclosureArgument(
+                    containing: index,
+                    in: formatter,
+                    visibleFrom: fileURL
+                ) ?? false
+            }
+        )
     } examples: {
         """
         ```diff
@@ -32,9 +56,9 @@ public extension FormatRule {
         ```
 
         In the rare case of functions with `@autoclosure` arguments, `self` may be
-        required at the call site, but SwiftFormat is unable to detect this
-        automatically. You can use the `--self-required` command-line option to specify
-        a list of such methods, and the `redundantSelf` rule will then ignore them.
+        required at the call site. SwiftFormat detects project-defined functions when
+        project indexing is available. You can use the `--self-required` command-line
+        option to specify external or otherwise unavailable methods that should be ignored.
 
         An example of such a method is the `expect()` function in the Nimble unit
         testing framework (https://github.com/Quick/Nimble), which is common enough that
@@ -44,6 +68,10 @@ public extension FormatRule {
         `info`, `debug`, `error`, `warning`, `fault`, `log`, `trace`, and `critical`,
         preserving `self` in their string interpolations. Names passed to
         `--self-required` extend this list without replacing the defaults.
+
+        `--self-required` also accepts type names, which preserve `self` within that
+        type and its extensions (e.g. for `@dynamicMemberLookup` types declared in
+        another module). Names can include `*` wildcards.
 
         There is also an option to always use explicit `self` but *only* inside `init`,
         by using `--self init-only`:

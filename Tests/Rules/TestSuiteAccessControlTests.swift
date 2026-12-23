@@ -36,7 +36,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, output, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases])
+        testFormatting(for: input, output, rule: .testSuiteAccessControl)
     }
 
     func testXCTestHelperMethodsArePrivate() {
@@ -76,7 +76,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, output, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases])
+        testFormatting(for: input, output, rule: .testSuiteAccessControl, exclude: [.unusedArguments])
     }
 
     func testXCTestPropertiesArePrivate() {
@@ -106,7 +106,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, output, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases])
+        testFormatting(for: input, output, rule: .testSuiteAccessControl)
     }
 
     func testXCTestClassIsInternal() {
@@ -130,7 +130,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, output, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases])
+        testFormatting(for: input, output, rule: .testSuiteAccessControl)
     }
 
     func testXCTestWithParameterlessInitializerIsProcessed() {
@@ -138,7 +138,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         import XCTest
 
         final class MyTests: XCTestCase {
-            private let dependency: Dependency = Dependency()
+            private let dependency: Dependency = .init()
 
             public init() {
                 // Custom initialization
@@ -154,7 +154,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         import XCTest
 
         final class MyTests: XCTestCase {
-            private let dependency: Dependency = Dependency()
+            private let dependency: Dependency = .init()
 
             init() {
                 // Custom initialization
@@ -166,7 +166,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, output, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases, .redundantType])
+        testFormatting(for: input, output, rule: .testSuiteAccessControl, exclude: [.redundantType])
     }
 
     func testXCTestPreservesOpenTestClass() {
@@ -180,7 +180,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases])
+        testFormatting(for: input, rule: .testSuiteAccessControl)
     }
 
     func testXCTestPreservesMembersOfOpenTestClass() {
@@ -220,7 +220,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases])
+        testFormatting(for: input, rule: .testSuiteAccessControl)
     }
 
     func testXCTestPreservesStaticProperties() {
@@ -236,7 +236,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases])
+        testFormatting(for: input, rule: .testSuiteAccessControl)
     }
 
     func testXCTestPreservesOverrideMethods() {
@@ -260,7 +260,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases])
+        testFormatting(for: input, rule: .testSuiteAccessControl)
     }
 
     func testXCTestPreservesObjcMethods() {
@@ -278,7 +278,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases])
+        testFormatting(for: input, rule: .testSuiteAccessControl)
     }
 
     func testXCTestHelperMethodWithTestPrefixAndParameters() {
@@ -318,7 +318,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, output, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases])
+        testFormatting(for: input, output, rule: .testSuiteAccessControl)
     }
 
     // MARK: Swift Testing
@@ -350,7 +350,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, output, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases])
+        testFormatting(for: input, output, rule: .testSuiteAccessControl)
     }
 
     func testSwiftTestingHelperMethodsArePrivate() {
@@ -390,7 +390,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, output, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases])
+        testFormatting(for: input, output, rule: .testSuiteAccessControl)
     }
 
     func testSwiftTestingClassIsInternal() {
@@ -414,7 +414,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, output, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases])
+        testFormatting(for: input, output, rule: .testSuiteAccessControl)
     }
 
     func testSwiftTestingPrivateTestFunctionsAreMadeInternal() {
@@ -446,7 +446,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, output, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases])
+        testFormatting(for: input, output, rule: .testSuiteAccessControl)
     }
 
     // MARK: Base Classes
@@ -464,7 +464,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases])
+        testFormatting(for: input, rule: .testSuiteAccessControl)
     }
 
     func testDoesNotApplyToSwiftTestingBaseClasses() {
@@ -480,7 +480,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases])
+        testFormatting(for: input, rule: .testSuiteAccessControl)
     }
 
     func testDoesNotApplyToTestClassWithBaseInDocComment() {
@@ -497,7 +497,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases])
+        testFormatting(for: input, rule: .testSuiteAccessControl)
     }
 
     func testDoesNotApplyToTestClassWithSubclassInDocComment() {
@@ -514,7 +514,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases])
+        testFormatting(for: input, rule: .testSuiteAccessControl)
     }
 
     func testDoesNotApplyToSwiftTestingClassWithBaseInDocComment() {
@@ -529,7 +529,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases])
+        testFormatting(for: input, rule: .testSuiteAccessControl)
     }
 
     // MARK: Disabled Tests
@@ -549,7 +549,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases])
+        testFormatting(for: input, rule: .testSuiteAccessControl)
     }
 
     func testSwiftTestingPreservesDisabledTestMethods() {
@@ -567,7 +567,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases])
+        testFormatting(for: input, rule: .testSuiteAccessControl)
     }
 
     func testXCTestPreservesCapitalizedDisabledTestMethods() {
@@ -585,7 +585,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases])
+        testFormatting(for: input, rule: .testSuiteAccessControl)
     }
 
     func testSwiftTestingPreservesCapitalizedDisabledTestMethods() {
@@ -603,7 +603,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases])
+        testFormatting(for: input, rule: .testSuiteAccessControl)
     }
 
     // MARK: Mixed Frameworks
@@ -626,7 +626,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases, .sortImports])
+        testFormatting(for: input, rule: .testSuiteAccessControl, exclude: [.sortImports])
     }
 
     func testXCTestIgnoresTypesWithParameterizedInit() {
@@ -647,7 +647,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         """
 
         // No changes should be made - types with parameterized init are not test suites
-        testFormatting(for: input, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases])
+        testFormatting(for: input, rule: .testSuiteAccessControl)
     }
 
     func testSwiftTestingIgnoresTypesWithParameterizedInit() {
@@ -668,7 +668,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         """
 
         // No changes should be made - types with parameterized init are not test suites
-        testFormatting(for: input, rule: .testSuiteAccessControl, exclude: [.unusedArguments, .validateTestCases, .redundantMemberwiseInit])
+        testFormatting(for: input, rule: .testSuiteAccessControl, exclude: [.redundantMemberwiseInit])
     }
 
     func testSwiftTestingPrivateVisibilityOption() {
@@ -701,7 +701,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         """
 
         let options = FormatOptions(testCaseAccessControl: .private)
-        testFormatting(for: input, output, rule: .testSuiteAccessControl, options: options, exclude: [.unusedArguments])
+        testFormatting(for: input, output, rule: .testSuiteAccessControl, options: options)
     }
 
     func testSwiftTestingPublicVisibilityOption() {
@@ -734,7 +734,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         """
 
         let options = FormatOptions(testCaseAccessControl: .public)
-        testFormatting(for: input, output, rule: .testSuiteAccessControl, options: options, exclude: [.unusedArguments])
+        testFormatting(for: input, output, rule: .testSuiteAccessControl, options: options)
     }
 
     func testXCTestPrivateVisibilityFallsBackToInternal() {
@@ -768,7 +768,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
 
         // XCTest doesn't support private tests, so private/fileprivate falls back to internal
         let options = FormatOptions(testCaseAccessControl: .private)
-        testFormatting(for: input, output, rule: .testSuiteAccessControl, options: options, exclude: [.unusedArguments])
+        testFormatting(for: input, output, rule: .testSuiteAccessControl, options: options)
     }
 
     func testXCTestFileprivateVisibilityFallsBackToInternal() {
@@ -794,7 +794,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
 
         // XCTest doesn't support fileprivate tests, so fileprivate falls back to internal
         let options = FormatOptions(testCaseAccessControl: .fileprivate)
-        testFormatting(for: input, output, rule: .testSuiteAccessControl, options: options, exclude: [.unusedArguments])
+        testFormatting(for: input, output, rule: .testSuiteAccessControl, options: options)
     }
 
     func testSwiftTestingFileprivateVisibilityOption() {
@@ -819,7 +819,7 @@ final class TestSuiteAccessControlTests: XCTestCase {
         """
 
         let options = FormatOptions(testCaseAccessControl: .fileprivate)
-        testFormatting(for: input, output, rule: .testSuiteAccessControl, options: options, exclude: [.unusedArguments])
+        testFormatting(for: input, output, rule: .testSuiteAccessControl, options: options)
     }
 
     func testSwiftTestingPrivateVisibilityPreservesExistingPrivate() {
@@ -834,6 +834,96 @@ final class TestSuiteAccessControlTests: XCTestCase {
         """
 
         let options = FormatOptions(testCaseAccessControl: .private)
-        testFormatting(for: input, rule: .testSuiteAccessControl, options: options, exclude: [.unusedArguments])
+        testFormatting(for: input, rule: .testSuiteAccessControl, options: options)
+    }
+
+    func testDoesNotApplyToTestClassSubclassedInOtherFile() throws {
+        let input = """
+        import XCTest
+
+        class TestCase: XCTestCase {
+            let array = Array(0 ..< 5)
+
+            func runAsyncTest(_ test: @escaping () async throws -> Void) {}
+        }
+        """
+        let otherFile = """
+        import XCTest
+
+        final class MapTests: TestCase {
+            func testMap() {
+                runAsyncTest { _ = self.array }
+            }
+        }
+        """
+        XCTAssertEqual(try formatWithProjectIndex(input, otherFile: otherFile), input)
+    }
+
+    func testAppliesToTestClassNotSubclassedInOtherFile() throws {
+        let input = """
+        import XCTest
+
+        class TestCase: XCTestCase {
+            let array = Array(0 ..< 5)
+        }
+        """
+        let output = """
+        import XCTest
+
+        class TestCase: XCTestCase {
+            private let array = Array(0 ..< 5)
+        }
+        """
+        let otherFile = """
+        import XCTest
+
+        final class MapTests: XCTestCase {}
+        """
+        XCTAssertEqual(try formatWithProjectIndex(input, otherFile: otherFile), output)
+    }
+
+    func testRemovesSetterAccessControlWhenMakingPropertyPrivate() {
+        let input = """
+        import XCTest
+
+        final class MyFeatureTests: XCTestCase {
+            private(set) var a = 0
+            public private(set) var b = 0
+            fileprivate(set) var c = 0
+
+            func testFeature() {}
+        }
+        """
+        let output = """
+        import XCTest
+
+        final class MyFeatureTests: XCTestCase {
+            private var a = 0
+            private var b = 0
+            private var c = 0
+
+            func testFeature() {}
+        }
+        """
+        testFormatting(for: input, output, rule: .testSuiteAccessControl)
+    }
+
+    private func formatWithProjectIndex(_ input: String, otherFile: String) throws -> String {
+        _ = FormatRules.all
+        let inputURL = URL(fileURLWithPath: "/Project/Tests/AppTests/Input.swift")
+        let otherURL = URL(fileURLWithPath: "/Project/Tests/AppTests/Other.swift")
+        let projectIndex = ProjectIndex(files: [
+            inputURL.path: makeSourceFileIndex(from: input, moduleIdentifiers: ["AppTests"]),
+            otherURL.path: makeSourceFileIndex(from: otherFile, moduleIdentifiers: ["AppTests"]),
+        ])
+        let result = try applyRules(
+            [.testSuiteAccessControl],
+            to: tokenize(input),
+            with: .default,
+            trackChanges: false,
+            range: nil,
+            context: FormattingContext(currentFileURL: inputURL, projectIndex: projectIndex)
+        )
+        return sourceCode(for: result.tokens)
     }
 }

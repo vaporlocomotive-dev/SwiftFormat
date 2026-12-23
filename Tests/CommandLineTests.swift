@@ -52,25 +52,19 @@ private func createTmpFile(
 
 private func withTmpFile(_ path: String? = nil, contents: String, fn: (URL) -> Void) throws {
     let path = path ?? (UUID().uuidString + ".swift")
-    let prefix = UUID().uuidString
-    let url = try createTmpFile("\(prefix)/\(path)", contents: contents)
-    fn(url)
-    try FileManager.default.removeItem(at: url)
+    try withTmpDirectory([path: contents]) { directory in
+        fn(directory.appendingPathComponent(path))
+    }
 }
 
 private func withTmpFiles(_ files: [String: String], fn: (URL) throws -> Void) throws {
-    var urls = [URL]()
-    defer {
-        for url in urls {
-            try? FileManager.default.removeItem(at: url)
+    try withTmpDirectory(files) { directory in
+        for path in files.keys {
+            let url = directory.appendingPathComponent(path)
+            if ["swift", "md"].contains(url.pathExtension) {
+                try fn(url)
+            }
         }
-    }
-    let prefix = UUID().uuidString
-    for (path, contents) in files {
-        try urls.append(createTmpFile("\(prefix)/\(path)", contents: contents))
-    }
-    for url in urls where ["swift", "md"].contains(url.pathExtension) {
-        try fn(url)
     }
 }
 
@@ -84,6 +78,27 @@ private func withTmpDirectory(_ files: [String: String], fn: (URL) throws -> Voi
     try fn(directory)
 }
 
+private func readSourceIndexes(at url: URL) throws -> [String: SourceFileIndex] {
+    struct Cache: Decodable { let sourceIndexes: [String: SourceFileIndex] }
+    var result = [String: SourceFileIndex]()
+    let manager = FileManager.default
+    let tables = projectIndexTablesURL(for: url)
+    for context in (try? manager.contentsOfDirectory(at: tables, includingPropertiesForKeys: nil)) ?? [] {
+        let manifest = try JSONDecoder().decode(ProjectIndexSnapshotCache.Manifest.self, from: Data(contentsOf: context.appendingPathComponent("manifest.json")))
+        for snapshot in manifest.partitions.values {
+            let sources = try JSONDecoder().decode([String: SourceFileIndex].self, from: Data(contentsOf: context.appendingPathComponent(snapshot.generation).appendingPathComponent("sources.json")))
+            for (path, index) in sources {
+                let prefix = path.commonPrefix(with: url.deletingLastPathComponent().path)
+                result[String(path.dropFirst(prefix.count))] = index
+            }
+        }
+    }
+    for file in (try? manager.contentsOfDirectory(at: projectIndexFilesURL(for: url), includingPropertiesForKeys: nil)) ?? [] {
+        try result.merge(JSONDecoder().decode(Cache.self, from: Data(contentsOf: file)).sourceIndexes) { _, local in local }
+    }
+    return result
+}
+
 private struct TestSnapshot: Decodable {
     let version: Int
     let files: [String: String]
@@ -94,6 +109,77 @@ private func readSnapshot(at url: URL) throws -> TestSnapshot {
 }
 
 final class CommandLineTests: XCTestCase {
+    func testByteOrderMark() {
+        XCTAssertEqual(Unicode.Scalar.byteOrderMark, "\u{FEFF}")
+    }
+
+    func testHasLeadingByteOrderMark() {
+        let bom = String(Unicode.Scalar.byteOrderMark)
+        XCTAssertTrue(bom.hasLeadingByteOrderMark)
+        XCTAssertTrue((bom + "let x = 1").hasLeadingByteOrderMark)
+        XCTAssertFalse(("x" + bom).hasLeadingByteOrderMark)
+        XCTAssertFalse("".hasLeadingByteOrderMark)
+    }
+
+    func testReadSourceFileReturnsContiguousUTF8() throws {
+        let text = String(repeating: "let word = \"café🎉\"\n", count: 64)
+        let url = try createTestFile("Unicode.swift", contents: text)
+        let source = try readSourceFile(at: url)
+        XCTAssertTrue(source.isContiguousUTF8)
+        XCTAssertEqual(Array(source.utf8), Array(text.utf8))
+    }
+
+    func testReadSourceFilePreservesBytesAndHash() throws {
+        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString + ".swift")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let text = "let café = \"☕️\"\r\n"
+        let utf8BOM = Data([0xEF, 0xBB, 0xBF])
+        let samples = [
+            Data(), Data(text.utf8), utf8BOM, utf8BOM + Data(text.utf8),
+            utf8BOM + utf8BOM + Data(text.utf8),
+            Data([0xFF, 0xFE, 0x61, 0]), Data([0xFF, 0xFE, 0, 0, 0x61, 0, 0, 0]),
+            Data([0x61, 0, 0x62]), Data([0xC0, 0x80]), Data([0xA9]),
+        ]
+        for data in samples {
+            try data.write(to: url)
+            try assertSourceFileMatchesFoundation(at: url)
+        }
+    }
+
+    private func assertSourceFileMatchesFoundation(at url: URL) throws {
+        if let expected = try? String(contentsOf: url) {
+            let actual = try readSourceFile(at: url)
+            XCTAssertEqual(Array(actual.utf8), Array(expected.utf8))
+            XCTAssertEqual(computeHash(actual), computeHash(expected))
+        } else {
+            XCTAssertThrowsError(try readSourceFile(at: url))
+        }
+    }
+
+    #if os(macOS)
+        func testReadSourceFilePreservesEncodingMetadata() throws {
+            let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString + ".swift")
+            defer { try? FileManager.default.removeItem(at: url) }
+            let samples = [
+                // The same bytes are valid in both UTF-8 and ISO Latin 1.
+                (Data("let café = 1\n".utf8), "iso-8859-1;513"),
+                // The encoding attribute conflicts with the UTF-16 byte order mark.
+                (Data([0xFF, 0xFE, 0x61, 0]), "utf-8;134217984"),
+            ]
+            for (data, encoding) in samples {
+                try data.write(to: url, options: .atomic)
+                let result = encoding.withCString {
+                    setxattr(url.path, "com.apple.TextEncoding", $0, strlen($0), 0, 0)
+                }
+                if result != 0, errno == ENOTSUP {
+                    throw XCTSkip("The temporary volume does not support extended attributes.")
+                }
+                XCTAssertEqual(result, 0)
+                try assertSourceFileMatchesFoundation(at: url)
+            }
+        }
+    #endif
+
     private let temporaryDirectory = URL(fileURLWithPath: NSTemporaryDirectory())
         .appendingPathComponent(UUID().uuidString)
 
@@ -362,28 +448,6 @@ final class CommandLineTests: XCTestCase {
         }
     }
 
-    func testFileInputWithStdoutOutputPrintsFormattedSource() throws {
-        let input = "func foo() {\n print(1)\n}\n"
-        try withTmpDirectory(["foo.swift": input]) { directory in
-            var rawOutput = [String]()
-            var warnings = [String]()
-            CLI.print = { message, type in
-                switch type {
-                case .raw: rawOutput.append(message)
-                case .warning: warnings.append(message)
-                default: break
-                }
-            }
-            XCTAssertEqual(
-                CLI.run(in: directory.path, with: "foo.swift --output stdout --rules indent --cache ignore"),
-                .ok
-            )
-            XCTAssertEqual(rawOutput, ["func foo() {\n    print(1)\n}\n"])
-            XCTAssert(warnings.contains { $0.contains("No Swift version was specified") })
-            XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("foo.swift")), input)
-        }
-    }
-
     // MARK: help
 
     func testOptionsHelpText() {
@@ -485,6 +549,324 @@ final class CommandLineTests: XCTestCase {
 
     // MARK: cache
 
+    func testDefaultCacheLocationIsSharedByTargetedFilesAndDirectories() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Input.swift": "struct Input {}",
+        ]) { directory in
+            let cacheDirectory = directory.appendingPathComponent("Caches")
+            let location = CacheLocation.projectScoped(cacheDirectory)
+            let sourceDirectory = directory.appendingPathComponent("Sources/App")
+            let sourceFile = sourceDirectory.appendingPathComponent("Input.swift")
+
+            XCTAssertEqual(
+                location.url(for: projectRoot(for: sourceFile)),
+                location.url(for: projectRoot(for: sourceDirectory))
+            )
+        }
+    }
+
+    func testDefaultCacheLocationDiffersBetweenProjects() {
+        let cacheDirectory = URL(fileURLWithPath: "/Caches")
+        let firstRoot = ProjectRoot(
+            url: URL(fileURLWithPath: "/Projects/First"),
+            kind: .gitRepository
+        )
+        let secondRoot = ProjectRoot(
+            url: URL(fileURLWithPath: "/Projects/Second"),
+            kind: .gitRepository
+        )
+
+        XCTAssertNotEqual(
+            CacheLocation.projectScoped(cacheDirectory).url(for: firstRoot),
+            CacheLocation.projectScoped(cacheDirectory).url(for: secondRoot)
+        )
+    }
+
+    func testUnclassifiedProjectsShareDefaultCacheLocation() {
+        let cacheDirectory = URL(fileURLWithPath: "/Caches")
+        let firstRoot = ProjectRoot(
+            url: URL(fileURLWithPath: "/Projects/First"),
+            kind: .directory
+        )
+        let secondRoot = ProjectRoot(
+            url: URL(fileURLWithPath: "/Projects/Second"),
+            kind: .directory
+        )
+
+        XCTAssertEqual(
+            CacheLocation.projectScoped(cacheDirectory).url(for: firstRoot),
+            CacheLocation.projectScoped(cacheDirectory).url(for: secondRoot)
+        )
+    }
+
+    func testProjectScopedCacheWritesOneFilePerProject() throws {
+        try withTmpDirectory([
+            "First/Package.swift": "// Package marker",
+            "First/Sources/App/Input.swift": "struct First {}\n",
+            "Second/Package.swift": "// Package marker",
+            "Second/Sources/App/Input.swift": "struct Second {}\n",
+        ]) { directory in
+            let cacheDirectory = directory.appendingPathComponent("Caches")
+            try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+            let inputURLs = ["First", "Second"].map {
+                directory.appendingPathComponent("\($0)/Sources/App/Input.swift")
+            }
+            CLI.print = { _, _ in }
+
+            let (_, errors) = processInput(
+                inputURLs,
+                andWriteToOutput: nil,
+                options: Options(
+                    fileOptions: .default,
+                    formatOptions: .default,
+                    rules: ["indent"]
+                ),
+                overrides: [:],
+                lineRange: nil,
+                verbose: false,
+                dryrun: false,
+                lint: false,
+                lenient: false,
+                cacheLocation: .projectScoped(cacheDirectory),
+                projectIndexMode: .disabled,
+                snapshotMode: .discover(defaultURL: nil),
+                reporter: nil
+            )
+
+            XCTAssertTrue(errors.isEmpty)
+            let cacheFiles = try FileManager.default.contentsOfDirectory(
+                at: cacheDirectory,
+                includingPropertiesForKeys: nil
+            )
+            XCTAssertEqual(cacheFiles.count, 2)
+            XCTAssertTrue(cacheFiles.allSatisfy {
+                $0.lastPathComponent.hasPrefix(projectCacheFilePrefix) && $0.pathExtension == "cache"
+            })
+        }
+    }
+
+    func testUnchangedCacheIsNotRewritten() throws {
+        for mode in ["auto", "disabled"] {
+            try withTmpDirectory([
+                "Package.swift": """
+                // Package marker
+                """,
+                "Other.swift": """
+                public struct Foo {}
+                """,
+                "Input.swift": """
+                extension Foo {
+                    public func bar() {}
+                }
+                """,
+            ]) { directory in
+                let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+                let arguments = "Input.swift --rules redundantPublic --project-index \(mode) --cache \(cacheURL.path) --quiet"
+                CLI.print = { _, _ in }
+                XCTAssertEqual(CLI.run(in: directory.path, with: arguments), .ok)
+                // Warm the cache after any formatting changes in the first run.
+                XCTAssertEqual(CLI.run(in: directory.path, with: arguments), .ok)
+                let indexURL = projectIndexCacheURL(for: cacheURL)
+                let indexContents = try? Data(contentsOf: indexURL)
+                let contents = try Data(contentsOf: cacheURL)
+                let timestamp = Date(timeIntervalSince1970: 1_000_000)
+                try FileManager.default.setAttributes([.modificationDate: timestamp], ofItemAtPath: cacheURL.path)
+
+                if indexContents != nil {
+                    try FileManager.default.setAttributes([.modificationDate: timestamp], ofItemAtPath: indexURL.path)
+                }
+                XCTAssertEqual(CLI.run(in: directory.path, with: arguments), .ok)
+
+                if let indexContents {
+                    XCTAssertEqual(try Data(contentsOf: indexURL), indexContents)
+                    XCTAssertEqual(
+                        try FileManager.default.attributesOfItem(atPath: indexURL.path)[.modificationDate] as? Date,
+                        timestamp
+                    )
+                }
+                XCTAssertEqual(try Data(contentsOf: cacheURL), contents)
+                XCTAssertEqual(
+                    try FileManager.default.attributesOfItem(atPath: cacheURL.path)[.modificationDate] as? Date,
+                    timestamp
+                )
+                let cache = try XCTUnwrap(JSONSerialization.jsonObject(with: contents) as? [String: Any])
+                XCTAssertNil(cache["isDirty"])
+            }
+        }
+    }
+
+    func testFormattingWithoutIndexRequestsLeavesIndexCacheUnloaded() throws {
+        try withTmpDirectory([
+            "Input.swift": """
+            func foo() {
+            print(1)
+            }
+            """,
+        ]) { directory in
+            let inputURL = directory.appendingPathComponent("Input.swift")
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            let indexURL = projectIndexCacheURL(for: cacheURL)
+            // Loading an obsolete index would invalidate and rewrite it, even if no summaries were added.
+            let obsoleteIndex = """
+            {"projectIndexVersion":0,"sourceIndexes":{}}
+            """
+            try obsoleteIndex.write(to: indexURL, atomically: true, encoding: .utf8)
+            CLI.print = { _, _ in }
+            for mode in ["auto", "disabled"] {
+                let input = """
+                func foo() {
+                print(1)
+                }
+                """
+                try input.write(to: inputURL, atomically: true, encoding: .utf8)
+                // No overload candidates: even the file-local index must remain lazy.
+                XCTAssertEqual(CLI.run(
+                    in: directory.path,
+                    with: "Input.swift --rules indent,redundantOverload --project-index \(mode) --cache \(cacheURL.path) --quiet"
+                ), .ok)
+                XCTAssertNotEqual(try String(contentsOf: inputURL), input)
+                XCTAssertEqual(try String(contentsOf: indexURL), obsoleteIndex)
+                let cache = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: cacheURL)) as? [String: Any])
+                XCTAssertNil(cache["sourceIndexes"])
+            }
+        }
+    }
+
+    func testCombinedCacheIsReplacedWithFormattingOnlyCache() throws {
+        try withTmpDirectory([
+            "Input.swift": """
+            struct Foo {}
+            """,
+        ]) { directory in
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            let legacyCache: [String: Any] = [
+                "swiftFormatVersion": swiftFormatVersion,
+                "projectIndexVersion": SourceFileIndex.cacheVersion,
+                "formatting": [:],
+                "projectIndexDependencies": [:],
+                "sourceIndexes": ["unused": ["contentHash": "old"]],
+            ]
+            try JSONSerialization.data(withJSONObject: legacyCache).write(to: cacheURL)
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Input.swift --rules indent --cache \(cacheURL.path) --quiet"
+            ), .ok)
+
+            let cache = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: cacheURL)) as? [String: Any])
+            XCTAssertEqual(cache["cacheVersion"] as? Int, 1)
+            XCTAssertNil(cache["sourceIndexes"])
+            XCTAssertFalse(FileManager.default.fileExists(atPath: projectIndexCacheURL(for: cacheURL).path))
+        }
+    }
+
+    func testInvalidProjectIndexCacheIsRebuilt() throws {
+        try withTmpDirectory([
+            "Package.swift": """
+            // Package marker
+            """,
+            "Type.swift": """
+            public struct Foo {}
+            """,
+            "Input.swift": """
+            extension Foo {
+                public func bar() {}
+            }
+            """,
+        ]) { directory in
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            let indexURL = projectIndexCacheURL(for: cacheURL)
+            CLI.print = { _, _ in }
+            for contents in [
+                """
+                {"projectIndexVersion":0,"sourceIndexes":{}}
+                """,
+                """
+                invalid JSON
+                """,
+            ] {
+                try? FileManager.default.removeItem(at: projectIndexTablesURL(for: cacheURL))
+                try contents.write(to: indexURL, atomically: true, encoding: .utf8)
+                XCTAssertEqual(CLI.run(
+                    in: directory.path,
+                    with: "Input.swift --rules redundantPublic --cache \(cacheURL.path) --quiet"
+                ), .ok)
+                let indexes = try readSourceIndexes(at: cacheURL)
+                XCTAssertTrue(indexes.keys.contains { $0.hasSuffix("/Type.swift") })
+                XCTAssertFalse(FileManager.default.fileExists(atPath: indexURL.path))
+            }
+        }
+    }
+
+    func testCacheVersionChangesAreSavedWithoutFormattingUpdates() throws {
+        try withTmpDirectory([
+            "Input.swift": """
+            func foo() {
+            print(1)
+            }
+            """,
+        ]) { directory in
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            CLI.print = { _, _ in }
+            for key in ["swiftFormatVersion", "projectIndexVersion"] {
+                var cache: [String: Any] = [
+                    "cacheVersion": 1,
+                    "swiftFormatVersion": swiftFormatVersion,
+                    "projectIndexVersion": SourceFileIndex.cacheVersion,
+                    "formatting": [:],
+                    "projectIndexDependencies": [:],
+                ]
+                cache[key] = key == "swiftFormatVersion" ? "old" : 0
+                try JSONSerialization.data(withJSONObject: cache).write(to: cacheURL)
+
+                XCTAssertEqual(CLI.run(
+                    in: directory.path,
+                    with: "Input.swift --dry-run --rules indent --project-index disabled --cache \(cacheURL.path) --quiet"
+                ), .ok)
+
+                cache = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: cacheURL)) as? [String: Any])
+                XCTAssertEqual(cache["swiftFormatVersion"] as? String, swiftFormatVersion)
+                XCTAssertEqual(cache["projectIndexVersion"] as? Int, SourceFileIndex.cacheVersion)
+                XCTAssertEqual((cache["formatting"] as? [String: Any])?.count, 0)
+            }
+        }
+    }
+
+    func testChangedProjectIndexIsSaved() throws {
+        try withTmpDirectory([
+            "Package.swift": """
+            // Package marker
+            """,
+            "Input.swift": """
+            extension Foo {
+                public func bar() {}
+            }
+            """,
+            "Other.swift": """
+            public struct Foo {}
+            """,
+        ]) { directory in
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            let arguments = "Input.swift --rules redundantPublic --cache \(cacheURL.path) --quiet"
+            CLI.print = { _, _ in }
+            XCTAssertEqual(CLI.run(in: directory.path, with: arguments), .ok)
+            let previous = try readSourceIndexes(at: cacheURL)
+            let updatedSource = """
+            struct Foo {}
+            """
+            try updatedSource.write(to: directory.appendingPathComponent("Other.swift"), atomically: true, encoding: .utf8)
+
+            XCTAssertEqual(CLI.run(in: directory.path, with: arguments), .ok)
+
+            let indexes = try readSourceIndexes(at: cacheURL)
+            XCTAssertNotEqual(indexes, previous)
+            let index = try XCTUnwrap(indexes.first { $0.key.hasSuffix("/Other.swift") }?.value)
+            XCTAssertEqual(index.contentHash, computeHash(updatedSource))
+        }
+    }
+
     func testHashIsFasterThanFormatting() throws {
         let sourceFile = URL(fileURLWithPath: #file)
         let source = try String(contentsOf: sourceFile, encoding: .utf8)
@@ -524,6 +906,1478 @@ final class CommandLineTests: XCTestCase {
 
         """
         XCTAssertNotEqual(computeHash(input), computeHash(output))
+    }
+
+    func testUnsupportedCacheFormatIsDiscarded() throws {
+        try withTmpDirectory([
+            "Input.swift": "let foo = bar\n",
+        ]) { directory in
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            try JSONEncoder().encode(["legacy-entry": "legacy-value"]).write(to: cacheURL)
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Input.swift --rules indent --cache \(cacheURL.path) --quiet"
+            ), .ok)
+
+            let cache = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(contentsOf: cacheURL)) as? [String: Any]
+            )
+            XCTAssertEqual(cache["swiftFormatVersion"] as? String, swiftFormatVersion)
+            XCTAssertEqual(cache["projectIndexVersion"] as? Int, SourceFileIndex.cacheVersion)
+            let formatting = try XCTUnwrap(cache["formatting"] as? [String: Any])
+            XCTAssertEqual(formatting.count, 1)
+            XCTAssertNil(formatting["legacy-entry"])
+            XCTAssertNil(cache["sourceIndexes"])
+            XCTAssertTrue(try readSourceIndexes(at: cacheURL).isEmpty)
+        }
+    }
+
+    func testCacheSupportsMultipleConfigurationsInOneProject() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/First/.swiftformat": "--indent 2",
+            "Sources/First/Input.swift": "func first() {\nprint(1)\n}\n",
+            "Sources/Second/.swiftformat": "--indent 4",
+            "Sources/Second/Input.swift": "func second() {\nprint(2)\n}\n",
+        ]) { directory in
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/First/Input.swift Sources/Second/Input.swift --rules indent --cache \(cacheURL.path) --quiet"
+            ), .ok)
+
+            let cache = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(contentsOf: cacheURL)) as? [String: Any]
+            )
+            let formatting = try XCTUnwrap(cache["formatting"] as? [String: [String: String]])
+            XCTAssertEqual(formatting.count, 2)
+            XCTAssertEqual(formatting.values.flatMap(\.keys).count, 2)
+        }
+    }
+
+    func testCachePrunesPreviousConfigurationsOnlyForSelectedFile() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Type.swift": "public struct Foo {}",
+            "Sources/App/First.swift": """
+            extension Foo {
+                public func first() {}
+            }
+            """,
+            "Sources/App/Second.swift": """
+            extension Foo {
+                public func second() {}
+            }
+            """,
+        ]) { directory in
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/First.swift Sources/App/Second.swift --rules redundantPublic --cache \(cacheURL.path) --quiet"
+            ), .ok)
+
+            var cache = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(contentsOf: cacheURL)) as? [String: Any]
+            )
+            var formatting = try XCTUnwrap(cache["formatting"] as? [String: [String: String]])
+            let firstConfiguration = try XCTUnwrap(formatting.first {
+                $0.value.keys.contains { $0.hasSuffix("/First.swift") }
+            })
+            let firstPath = try XCTUnwrap(firstConfiguration.value.keys.first)
+            let secondPath = try XCTUnwrap(formatting.values.flatMap(\.keys).first { $0.hasSuffix("/Second.swift") })
+            var dependencies = try XCTUnwrap(cache["projectIndexDependencies"] as? [String: [String: Any]])
+            XCTAssertEqual(dependencies.count, 2)
+
+            // A decoded cache may contain more than one previous configuration for a file.
+            formatting["stale-configuration"] = firstConfiguration.value
+            dependencies["stale-configuration"] = dependencies[firstConfiguration.key]
+            cache["formatting"] = formatting
+            cache["projectIndexDependencies"] = dependencies
+            try JSONSerialization.data(withJSONObject: cache).write(to: cacheURL)
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/First.swift --rules indent --indent 2 --cache \(cacheURL.path) --quiet"
+            ), .ok)
+
+            cache = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(contentsOf: cacheURL)) as? [String: Any]
+            )
+            formatting = try XCTUnwrap(cache["formatting"] as? [String: [String: String]])
+            dependencies = try XCTUnwrap(cache["projectIndexDependencies"] as? [String: [String: Any]])
+            XCTAssertEqual(formatting.values.flatMap(\.keys).sorted(), [firstPath, secondPath].sorted())
+            XCTAssertNil(formatting[firstConfiguration.key])
+            XCTAssertNil(formatting["stale-configuration"])
+            XCTAssertEqual(dependencies.values.flatMap(\.keys), [secondPath])
+            XCTAssertEqual(Set(cache.keys), [
+                "cacheVersion", "swiftFormatVersion", "projectIndexVersion", "formatting", "projectIndexDependencies",
+            ])
+        }
+    }
+
+    func testProjectIndexSnapshotBypassesSourceSummaryCache() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Type.swift": "public struct Foo {}",
+            "Sources/App/Extension.swift": """
+            extension Foo {
+                public func bar() {}
+            }
+            """,
+        ]) { directory in
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            let sourceCacheURL = projectIndexCacheURL(for: cacheURL)
+            let arguments = "Sources/App/Extension.swift --rules redundantPublic --cache \(cacheURL.path) --quiet"
+            CLI.print = { _, _ in }
+            XCTAssertEqual(CLI.run(in: directory.path, with: arguments), .ok)
+            let tablesURL = projectIndexTablesURL(for: cacheURL)
+            let urls = try XCTUnwrap(FileManager.default.enumerator(at: tablesURL, includingPropertiesForKeys: nil))
+                .allObjects.compactMap { $0 as? URL }.filter { $0.pathExtension == "json" }
+            let originalTables = try urls.map { try Data(contentsOf: $0) }
+            // Force formatting to run, while retaining the validated query tables.
+            try FileManager.default.removeItem(at: cacheURL)
+            try Data("corrupt source summaries".utf8).write(to: sourceCacheURL)
+            XCTAssertEqual(CLI.run(in: directory.path, with: arguments), .ok)
+            XCTAssertEqual(try String(contentsOf: sourceCacheURL), "corrupt source summaries")
+            XCTAssertEqual(try urls.map { try Data(contentsOf: $0) }, originalTables)
+            XCTAssertTrue(try String(contentsOf: directory.appendingPathComponent("Sources/App/Extension.swift"))
+                .contains("public func bar"))
+        }
+    }
+
+    func testProjectIndexReusesCachedSourceSummaryForUnchangedFile() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Type.swift": "public struct Foo {}",
+            "Sources/App/Extension.swift": """
+            extension Foo {
+                public func bar() {}
+            }
+            """,
+        ]) { directory in
+            let extensionURL = directory.appendingPathComponent("Sources/App/Extension.swift")
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            let arguments = "Sources/App/Extension.swift --rules redundantPublic --cache \(cacheURL.path) --quiet"
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(in: directory.path, with: arguments), .ok)
+
+            var sourceIndexes = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(readSourceIndexes(at: cacheURL))) as? [String: Any])
+            var cache: [String: Any] = ["projectIndexVersion": SourceFileIndex.cacheVersion]
+            let typeKey = try XCTUnwrap(sourceIndexes.keys.first(where: { $0.hasSuffix("/Type.swift") }))
+            var sourceIndex = try XCTUnwrap(sourceIndexes[typeKey] as? [String: Any])
+            XCTAssertNil(sourceIndex["schemaVersion"])
+            var declarations = try XCTUnwrap(sourceIndex["typeDeclarations"] as? [[String: Any]])
+            declarations[0]["visibility"] = "internal"
+            sourceIndex["typeDeclarations"] = declarations
+            sourceIndexes[typeKey] = sourceIndex
+            cache["sourceIndexes"] = sourceIndexes
+            try JSONSerialization.data(withJSONObject: cache).write(to: projectIndexCacheURL(for: cacheURL))
+            try FileManager.default.removeItem(at: projectIndexTablesURL(for: cacheURL))
+
+            XCTAssertEqual(CLI.run(in: directory.path, with: arguments), .ok)
+            XCTAssertEqual(try String(contentsOf: extensionURL), """
+            extension Foo {
+                func bar() {}
+            }
+            """)
+        }
+    }
+
+    func testProjectIndexOmitsFunctionReferencesWhenUnused() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Functions.swift": """
+            public struct Worker {}
+            func perform(value: Int) {}
+            """,
+            "Sources/App/Use.swift": """
+            extension Worker {
+                public func bar() {}
+            }
+            let callback = perform(value:)
+            """,
+        ]) { directory in
+            let useURL = directory.appendingPathComponent("Sources/App/Use.swift")
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Use.swift --rules redundantPublic,linebreakAtEndOfFile --cache \(cacheURL.path) --quiet"
+            ), .ok)
+            XCTAssertEqual(try String(contentsOf: useURL), """
+            extension Worker {
+                public func bar() {}
+            }
+            let callback = perform(value:)
+
+            """)
+
+            let sourceIndexes = try readSourceIndexes(at: cacheURL)
+            XCTAssertFalse(sourceIndexes.isEmpty)
+            for index in sourceIndexes.values {
+                XCTAssertFalse(index.includesFunctionReferences)
+                XCTAssertTrue(index.functionReferences.isEmpty)
+            }
+        }
+    }
+
+    func testProjectIndexUpdatesFunctionReferenceRequirements() throws {
+        let input = """
+        struct Worker {
+            func perform(value: Int, count: Int) {}
+
+            func perform(value: Int) {
+                perform(value: value, count: 1)
+            }
+        }
+        """
+        let output = """
+        struct Worker {
+            func perform(value: Int, count: Int = 1) {}
+        }
+
+        """
+        for projectIndexMode in ["auto", "disabled"] {
+            try withTmpDirectory([
+                "Package.swift": "// Package marker",
+                "Sources/App/Overloads.swift": input,
+                "Sources/App/Marker.swift": """
+                public struct Marker {}
+                """,
+                "Sources/App/Extension.swift": """
+                extension Marker {
+                    public func marker() {}
+                }
+                """,
+                "Sources/App/References.swift": """
+                let callback = Worker().perform(value:)
+                """,
+            ]) { directory in
+                let overloadsURL = directory.appendingPathComponent("Sources/App/Overloads.swift")
+                let referencesURL = directory.appendingPathComponent("Sources/App/References.swift")
+                let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+                let arguments = "Sources/App/Overloads.swift --cache \(cacheURL.path) --quiet"
+                CLI.print = { _, _ in }
+
+                XCTAssertEqual(CLI.run(
+                    in: directory.path,
+                    with: "\(arguments) Sources/App/Extension.swift --rules redundantPublic,linebreakAtEndOfFile --project-index \(projectIndexMode)"
+                ), .ok)
+                let partialIndexes = try readSourceIndexes(at: cacheURL)
+                XCTAssertEqual(partialIndexes.isEmpty, projectIndexMode == "disabled")
+                XCTAssertTrue(partialIndexes.values.allSatisfy { !$0.includesFunctionReferences })
+
+                XCTAssertEqual(CLI.run(
+                    in: directory.path,
+                    with: "\(arguments) --rules redundantOverload"
+                ), .ok)
+                XCTAssertEqual(try String(contentsOf: overloadsURL), input + "\n")
+
+                try """
+                let number = 1
+                """.write(to: referencesURL, atomically: true, encoding: .utf8)
+
+                XCTAssertEqual(CLI.run(
+                    in: directory.path,
+                    with: "\(arguments) --rules redundantOverload"
+                ), .ok)
+                XCTAssertEqual(try String(contentsOf: overloadsURL), output)
+                let completeIndexes = try readSourceIndexes(at: cacheURL)
+                XCTAssertTrue(completeIndexes.values.allSatisfy(\.includesFunctionReferences))
+
+                XCTAssertEqual(CLI.run(
+                    in: directory.path,
+                    with: "\(arguments) --rules redundantPublic"
+                ), .ok)
+                let refreshedIndexes = try readSourceIndexes(at: cacheURL)
+                XCTAssertTrue(refreshedIndexes.values.allSatisfy(\.includesFunctionReferences))
+                XCTAssertEqual(Set(refreshedIndexes.keys), Set(completeIndexes.keys))
+                XCTAssertEqual(CLI.run(in: directory.path, with: "\(arguments) --rules redundantPublic"), .ok)
+                XCTAssertEqual(try readSourceIndexes(at: cacheURL), refreshedIndexes)
+            }
+        }
+    }
+
+    func testProjectIndexFunctionReferencesUseEffectiveRules() throws {
+        let input = """
+        struct Worker {
+            func perform(value: Int, count: Int) {}
+
+            func perform(value: Int) {
+                perform(value: value, count: 1)
+            }
+        }
+        """
+        let configurations = [
+            [
+                ".swiftformat": "--rules redundantPublic",
+                "Sources/App/Selected/.swiftformat": "--enable redundantOverload",
+            ],
+            [
+                ".swiftformat": """
+                --rules redundantPublic
+
+                [Selected]
+                --filter **/Selected/*.swift
+                --enable redundantOverload
+                """,
+            ],
+        ]
+        for configuration in configurations {
+            let files = configuration.merging([
+                "Package.swift": "// Package marker",
+                "Sources/App/First.swift": """
+                let number = 1
+                """,
+                "Sources/App/Selected/Overloads.swift": input,
+                "Sources/App/References.swift": """
+                let callback = Worker().perform(value:)
+                """,
+            ]) { _, value in value }
+            try withTmpDirectory(files) { directory in
+                let overloadsURL = directory.appendingPathComponent("Sources/App/Selected/Overloads.swift")
+                let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+                CLI.print = { _, _ in }
+
+                XCTAssertEqual(CLI.run(
+                    in: directory.path,
+                    with: "Sources/App/First.swift Sources/App/Selected/Overloads.swift --cache \(cacheURL.path) --quiet"
+                ), .ok)
+                XCTAssertEqual(try String(contentsOf: overloadsURL), input)
+                let indexes = try readSourceIndexes(at: cacheURL)
+                XCTAssertFalse(indexes.isEmpty)
+                XCTAssertTrue(indexes.values.allSatisfy(\.includesFunctionReferences))
+                XCTAssertTrue(indexes.values.contains { index in
+                    index.functionReferences.contains { $0.name == "perform" }
+                })
+            }
+        }
+    }
+
+    func testProjectIndexIsNotBuiltWhenEnabledRulesDoNotUseIt() throws {
+        try withTmpDirectory([
+            "Sources/App/Input.swift": "struct Foo {}\n",
+            "Sources/App/Other.swift": "struct Bar {}\n",
+        ]) { directory in
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Input.swift --rules indent --cache \(cacheURL.path) --quiet"
+            ), .ok)
+
+            let cache = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(contentsOf: cacheURL)) as? [String: Any]
+            )
+            let formatting = try XCTUnwrap(cache["formatting"] as? [String: Any])
+            XCTAssertEqual(formatting.count, 1)
+            XCTAssertNil(cache["sourceIndexes"])
+            XCTAssertTrue(try readSourceIndexes(at: cacheURL).isEmpty)
+        }
+    }
+
+    func testConcurrentWarmCacheProjectIndexRequestsDoNotStarveBuild() throws {
+        var files = [
+            "Package.swift": "// Package marker",
+            "Sources/App/Type.swift": "public struct Foo {}\n",
+        ]
+        for index in 0 ..< 80 {
+            files["Sources/App/Extensions/Extension\(index).swift"] = """
+            extension Foo {
+                public func value\(index)() {}
+            }
+            """
+        }
+
+        try withTmpDirectory(files) { directory in
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            let arguments = "Sources/App --rules redundantPublic --cache \(cacheURL.path) --quiet"
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(in: directory.path, with: arguments), .ok)
+            XCTAssertEqual(CLI.run(in: directory.path, with: arguments), .ok)
+        }
+    }
+
+    func testProjectIndexIsNotBuiltUntilAProjectAwareRuleNeedsIt() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Input.swift": "let value = 1\n",
+            "Sources/App/Other.swift": "struct Other {}\n",
+        ]) { directory in
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Input.swift --rules redundantPublic,redundantSelf,trailingClosures --cache \(cacheURL.path) --quiet"
+            ), .ok)
+
+            let cache = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(contentsOf: cacheURL)) as? [String: Any]
+            )
+            XCTAssertNil(cache["sourceIndexes"])
+            XCTAssertTrue(try readSourceIndexes(at: cacheURL).isEmpty)
+            XCTAssertEqual((cache["projectIndexDependencies"] as? [String: Any])?.count, 0)
+
+            try "struct Updated {}\n".write(
+                to: directory.appendingPathComponent("Sources/App/Other.swift"),
+                atomically: true,
+                encoding: .utf8
+            )
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Input.swift --rules redundantPublic,redundantSelf,trailingClosures --cache \(cacheURL.path) --quiet"
+            ), .ok)
+            XCTAssertTrue(try readSourceIndexes(at: cacheURL).isEmpty)
+        }
+    }
+
+    func testProjectIndexIsNotBuiltForRedundantSelfInFragmentMode() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Input.swift": "self.value = value\n",
+            "Sources/App/Other.swift": "struct Other {}\n",
+        ]) { directory in
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Input.swift --rules redundantSelf --fragment true --cache \(cacheURL.path) --quiet"
+            ), .ok)
+
+            let cache = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(contentsOf: cacheURL)) as? [String: Any]
+            )
+            XCTAssertNil(cache["sourceIndexes"])
+            XCTAssertTrue(try readSourceIndexes(at: cacheURL).isEmpty)
+        }
+    }
+
+    func testProjectIndexIsNotBuiltForFileScopedCommonTypos() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Input.swift": "private let retrievedValue = 1\n",
+        ]) { directory in
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Input.swift --rules commonTypos --typo-visibility file --cache \(cacheURL.path) --quiet"
+            ), .ok)
+
+            let cache = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(contentsOf: cacheURL)) as? [String: Any]
+            )
+            XCTAssertNil(cache["sourceIndexes"])
+            XCTAssertTrue(try readSourceIndexes(at: cacheURL).isEmpty)
+        }
+    }
+
+    func testProjectIndexIsNotBuiltForFileScopedAcronyms() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Input.swift": "private let userID = 1\n",
+        ]) { directory in
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Input.swift --rules acronyms --acronym-visibility file --cache \(cacheURL.path) --quiet"
+            ), .ok)
+
+            let cache = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(contentsOf: cacheURL)) as? [String: Any]
+            )
+            XCTAssertNil(cache["sourceIndexes"])
+            XCTAssertTrue(try readSourceIndexes(at: cacheURL).isEmpty)
+        }
+    }
+
+    func testProjectIndexPreservesClassSubclassedInAnotherFile() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Parent.swift": "class Parent {}\n",
+            "Sources/App/Child.swift": "class Child: Parent {}\n",
+        ]) { directory in
+            let parentURL = directory.appendingPathComponent("Sources/App/Parent.swift")
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Parent.swift --rules preferFinalClasses --cache ignore --quiet"
+            ), .ok)
+            XCTAssertEqual(try String(contentsOf: parentURL), "class Parent {}\n")
+        }
+    }
+
+    func testSubclassChangeInvalidatesPreferFinalClassesCache() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Parent.swift": "class Parent {}\n",
+            "Sources/App/Child.swift": "class Child: Parent {}\n",
+        ]) { directory in
+            let parentURL = directory.appendingPathComponent("Sources/App/Parent.swift")
+            let childURL = directory.appendingPathComponent("Sources/App/Child.swift")
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            let arguments = "Sources/App/Parent.swift --rules preferFinalClasses --cache \(cacheURL.path) --quiet"
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(in: directory.path, with: arguments), .ok)
+            XCTAssertEqual(try String(contentsOf: parentURL), "class Parent {}\n")
+
+            try "class Unrelated {}\n".write(to: childURL, atomically: true, encoding: .utf8)
+
+            XCTAssertEqual(CLI.run(in: directory.path, with: arguments), .ok)
+            XCTAssertEqual(try String(contentsOf: parentURL), "final class Parent {}\n")
+        }
+    }
+
+    func testPrivatePreferFinalClassCandidateDoesNotBuildProjectIndex() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Input.swift": "private class Example {}\n",
+            "Sources/App/Other.swift": "class Other {}\n",
+        ]) { directory in
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Input.swift --rules preferFinalClasses --cache \(cacheURL.path) --quiet"
+            ), .ok)
+            // Formatting a private class does not require an index.
+            XCTAssertTrue(try readSourceIndexes(at: cacheURL).isEmpty)
+        }
+    }
+
+    func testFileScopedRedundantOverloadCachesOnlyCurrentFileIndex() throws {
+        let input = """
+        private struct Example {
+            func foo(bar _: Int, baz _: Int) -> Int {
+                5
+            }
+
+            func foo(bar: Int) -> Int {
+                foo(bar: bar, baz: 0)
+            }
+
+            func test() {
+                let baz: Int? = 7
+                _ = baz.map(foo)
+            }
+        }
+        """
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Input.swift": input,
+            "Sources/App/Other.swift": "struct Other {}\n",
+        ]) { directory in
+            let inputURL = directory.appendingPathComponent("Sources/App/Input.swift")
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Input.swift --rules redundantOverload --overload-visibility file --cache \(cacheURL.path) --quiet"
+            ), .ok)
+            XCTAssertEqual(try String(contentsOf: inputURL), input)
+
+            let sourceIndexes = try readSourceIndexes(at: cacheURL)
+            XCTAssertEqual(sourceIndexes.count, 1)
+            XCTAssertTrue(try XCTUnwrap(readSourceIndexes(at: cacheURL).values.first).includesFunctionReferences)
+        }
+    }
+
+    func testFileInputWithStdoutOutputPrintsFormattedSource() throws {
+        let input = "func foo() {\n print(1)\n}\n"
+        try withTmpDirectory(["foo.swift": input]) { directory in
+            var rawOutput = [String]()
+            var warnings = [String]()
+            CLI.print = { message, type in
+                switch type {
+                case .raw: rawOutput.append(message)
+                case .warning: warnings.append(message)
+                default: break
+                }
+            }
+            XCTAssertEqual(
+                CLI.run(in: directory.path, with: "foo.swift --output stdout --rules indent --cache ignore"),
+                .ok
+            )
+            XCTAssertEqual(rawOutput, ["func foo() {\n    print(1)\n}\n"])
+            XCTAssert(warnings.contains { $0.contains("No Swift version was specified") })
+            XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("foo.swift")), input)
+        }
+    }
+
+    func testPreparedInputsPreserveNestedOptionsAndOutputPaths() throws {
+        let input = """
+        func foo() {
+         print(1)
+        }
+        """
+        try withTmpDirectory([
+            "Input/.swiftformat": "--indent 2\n--exclude Ignored.swift",
+            "Input/A.swift": input,
+            "Input/Ignored.swift": "invalid source {",
+            "Input/Nested/.swiftformat": "--indent 3",
+            "Input/Nested/B.swift": input,
+        ]) { directory in
+            var configurations = [String]()
+            CLI.print = { message, _ in
+                if message.contains("Reading config file") {
+                    configurations.append(message)
+                }
+            }
+            XCTAssertEqual(CLI.run(in: directory.path, with: "Input --output Output --rules indent --cache ignore"), .ok)
+            XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("Input/A.swift")), input)
+            XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("Output/A.swift")), """
+            func foo() {
+              print(1)
+            }
+            """)
+            XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("Output/Nested/B.swift")), """
+            func foo() {
+               print(1)
+            }
+            """)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("Output/Ignored.swift").path))
+            XCTAssertEqual(configurations.count, 2)
+        }
+    }
+
+    func testFileLocalIndexDoesNotReadOrRewriteLegacyCache() throws {
+        let input = """
+        private struct Example {
+            func foo(bar _: Int, baz _: Int) -> Int { 5 }
+            func foo(bar: Int) -> Int { foo(bar: bar, baz: 0) }
+            func test() { let callback = foo(bar:); _ = callback }
+        }
+        """
+        try withTmpDirectory(["A.swift": input, "B.swift": input]) { directory in
+            let cacheURL = directory.appendingPathComponent("cache")
+            let legacyURL = projectIndexCacheURL(for: cacheURL)
+            try Data("invalid legacy cache".utf8).write(to: legacyURL)
+            let arguments = ". --rules redundantOverload --overload-visibility file --cache \(cacheURL.path) --quiet"
+            CLI.print = { _, _ in }
+            XCTAssertEqual(CLI.run(in: directory.path, with: arguments), .ok)
+            let files = try FileManager.default.contentsOfDirectory(at: projectIndexFilesURL(for: cacheURL), includingPropertiesForKeys: nil)
+            XCTAssertEqual(files.count, 2)
+            let contents = try Dictionary(uniqueKeysWithValues: files.map { try ($0, Data(contentsOf: $0)) })
+            let timestamp = Date(timeIntervalSince1970: 1_000_000)
+            for file in files {
+                try FileManager.default.setAttributes([.modificationDate: timestamp], ofItemAtPath: file.path)
+            }
+            try (input + "\n// Changed\n").write(to: directory.appendingPathComponent("A.swift"), atomically: true, encoding: .utf8)
+            XCTAssertEqual(CLI.run(in: directory.path, with: arguments), .ok)
+            let unchanged = try files.filter { try Data(contentsOf: $0) == contents[$0] }
+            XCTAssertEqual(unchanged.count, 1)
+            XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: XCTUnwrap(unchanged.first).path)[.modificationDate] as? Date, timestamp)
+            XCTAssertEqual(try String(contentsOf: legacyURL), "invalid legacy cache")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: projectIndexTablesURL(for: cacheURL).path))
+        }
+    }
+
+    func testClearCacheRemovesAllDefaultIndexFormats() throws {
+        try withTmpDirectory([
+            "swiftformat.cache": "legacy",
+            "swiftformat-project.cache": "formatting",
+            "swiftformat-project.cache.index": "summaries",
+            "swiftformat-project.cache.index-tables/context/table.json": "tables",
+            "swiftformat-project.cache.index-files/file.json": "local",
+            "unrelated.cache": "keep",
+            "custom.cache.index-files/file.json": "keep",
+        ]) { directory in
+            XCTAssertTrue(clearCache(in: directory).isEmpty)
+            XCTAssertEqual(try Set(FileManager.default.contentsOfDirectory(atPath: directory.path)), ["unrelated.cache", "custom.cache.index-files"])
+        }
+    }
+
+    func testFileScopedRedundantOverloadDoesNotIndexFileWithoutCandidates() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Input.swift": "struct Input {}\n",
+        ]) { directory in
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Input.swift --rules redundantOverload --overload-visibility file --cache \(cacheURL.path) --quiet"
+            ), .ok)
+            XCTAssertTrue(try readSourceIndexes(at: cacheURL).isEmpty)
+        }
+    }
+
+    func testProjectIndexIsNotBuiltForDefaultUnusedDeclarationVisibility() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Input.swift": "internal func unused() {}\n",
+        ]) { directory in
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Input.swift --rules unusedDeclarations --cache \(cacheURL.path) --quiet"
+            ), .ok)
+
+            let cache = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(contentsOf: cacheURL)) as? [String: Any]
+            )
+            XCTAssertNil(cache["sourceIndexes"])
+            XCTAssertTrue(try readSourceIndexes(at: cacheURL).isEmpty)
+        }
+    }
+
+    func testProjectIndexRemovesOnlyUnreferencedInternalDeclarations() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Declarations.swift": """
+            internal func used() {}
+            internal func unused() {}
+            """,
+            "Sources/App/References.swift": "used()\n",
+        ]) { directory in
+            let declarationsURL = directory.appendingPathComponent("Sources/App/Declarations.swift")
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Declarations.swift --rules unusedDeclarations --unused-visibility internal --cache ignore --quiet"
+            ), .ok)
+            XCTAssertEqual(try String(contentsOf: declarationsURL), "internal func used() {}\n")
+        }
+    }
+
+    func testProjectIndexCanBeDisabled() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Type.swift": "struct Foo {}",
+            "Sources/App/Extension.swift": """
+            extension Foo {
+                public func bar() {}
+            }
+            """,
+        ]) { directory in
+            let extensionURL = directory.appendingPathComponent("Sources/App/Extension.swift")
+            let input = try String(contentsOf: extensionURL)
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Extension.swift --rules redundantPublic --project-index disabled --cache ignore --quiet"
+            ), .ok)
+            XCTAssertEqual(try String(contentsOf: extensionURL), input)
+        }
+    }
+
+    func testProjectIndexIncludesFilesNotBeingFormatted() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Type.swift": "struct Foo {}",
+            "Sources/App/Extension.swift": """
+            extension Foo {
+                public func bar() {}
+            }
+            """,
+        ]) { directory in
+            let extensionURL = directory.appendingPathComponent("Sources/App/Extension.swift")
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Extension.swift --rules redundantPublic --cache ignore --quiet"
+            ), .ok)
+            XCTAssertEqual(try String(contentsOf: extensionURL), """
+            extension Foo {
+                func bar() {}
+            }
+            """)
+        }
+    }
+
+    func testProjectIndexDoesNotCombineSwiftPackageTargets() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/Library/Type.swift": "struct Foo {}",
+            "Sources/App/Extension.swift": """
+            extension Foo {
+                public func bar() {}
+            }
+            """,
+        ]) { directory in
+            let extensionURL = directory.appendingPathComponent("Sources/App/Extension.swift")
+            let input = try String(contentsOf: extensionURL)
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Extension.swift --rules redundantPublic --cache ignore --quiet"
+            ), .ok)
+            XCTAssertEqual(try String(contentsOf: extensionURL), input)
+        }
+    }
+
+    func testProjectIndexUsesXcodeTargetMembership() throws {
+        try withTmpDirectory([
+            "App/Type.swift": "struct Foo {}\n",
+            "App/Extension.swift": "extension Foo { public func bar() {} }\n",
+            "Library/Type.swift": "public struct Foo {}\n",
+            "Example.xcodeproj/project.pbxproj": """
+            // !$*UTF8*$!
+            {
+                objects = {
+                    APP_TYPE_REF = { isa = PBXFileReference; path = Type.swift; sourceTree = "<group>"; };
+                    APP_EXTENSION_REF = { isa = PBXFileReference; path = Extension.swift; sourceTree = "<group>"; };
+                    LIBRARY_TYPE_REF = { isa = PBXFileReference; path = Type.swift; sourceTree = "<group>"; };
+                    APP_TYPE_BUILD = { isa = PBXBuildFile; fileRef = APP_TYPE_REF; };
+                    APP_EXTENSION_BUILD = { isa = PBXBuildFile; fileRef = APP_EXTENSION_REF; };
+                    LIBRARY_TYPE_BUILD = { isa = PBXBuildFile; fileRef = LIBRARY_TYPE_REF; };
+                    ROOT_GROUP = {
+                        isa = PBXGroup;
+                        children = (APP_GROUP, LIBRARY_GROUP,);
+                        sourceTree = "<group>";
+                    };
+                    APP_GROUP = {
+                        isa = PBXGroup;
+                        children = (APP_TYPE_REF, APP_EXTENSION_REF,);
+                        path = App;
+                        sourceTree = "<group>";
+                    };
+                    LIBRARY_GROUP = {
+                        isa = PBXGroup;
+                        children = (LIBRARY_TYPE_REF,);
+                        path = Library;
+                        sourceTree = "<group>";
+                    };
+                    APP_SOURCES = {
+                        isa = PBXSourcesBuildPhase;
+                        files = (APP_TYPE_BUILD, APP_EXTENSION_BUILD,);
+                    };
+                    LIBRARY_SOURCES = {
+                        isa = PBXSourcesBuildPhase;
+                        files = (LIBRARY_TYPE_BUILD,);
+                    };
+                    APP_TARGET = { isa = PBXNativeTarget; buildPhases = (APP_SOURCES,); name = App; };
+                    LIBRARY_TARGET = { isa = PBXNativeTarget; buildPhases = (LIBRARY_SOURCES,); name = Library; };
+                };
+            }
+            """,
+        ]) { directory in
+            let extensionURL = directory.appendingPathComponent("App/Extension.swift")
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "App/Extension.swift --rules redundantPublic --cache ignore --quiet"
+            ), .ok)
+            XCTAssertEqual(try String(contentsOf: extensionURL), "extension Foo { func bar() {} }\n")
+        }
+    }
+
+    func testProjectIndexConvertsLabeledTrailingClosureForKnownSignature() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Functions.swift": "func perform(value: Int, completion: () -> Void) {}\n",
+            "Sources/App/Call.swift": "perform(value: 1, completion: {})\n",
+        ]) { directory in
+            let callURL = directory.appendingPathComponent("Sources/App/Call.swift")
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Call.swift --rules trailingClosures --cache ignore --quiet"
+            ), .ok)
+            XCTAssertEqual(try String(contentsOf: callURL), "perform(value: 1) {}\n")
+        }
+    }
+
+    func testProjectIndexCorrectsKnownInternalTypoReference() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Declaration.swift": "struct Reciever {}\n",
+            "Sources/App/Use.swift": "let receiver = Reciever()\n",
+        ]) { directory in
+            let useURL = directory.appendingPathComponent("Sources/App/Use.swift")
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Use.swift --rules commonTypos --typo-visibility internal --cache ignore --quiet"
+            ), .ok)
+            XCTAssertEqual(try String(contentsOf: useURL), "let receiver = Receiver()\n")
+        }
+    }
+
+    func testProjectIndexCapitalizesKnownInternalAcronymReference() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Declaration.swift": "struct UrlRouter {}\n",
+            "Sources/App/Use.swift": "let router = UrlRouter()\n",
+        ]) { directory in
+            let useURL = directory.appendingPathComponent("Sources/App/Use.swift")
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Use.swift --rules acronyms --acronym-visibility internal --cache ignore --quiet"
+            ), .ok)
+            XCTAssertEqual(try String(contentsOf: useURL), "let router = URLRouter()\n")
+        }
+    }
+
+    func testProjectIndexConvertsLabeledTrailingClosureForKnownMemberSignature() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Worker.swift": """
+            struct Worker {
+                func perform(value: Int, completion: () -> Void) {}
+            }
+            """,
+            "Sources/App/Extension.swift": """
+            extension Worker {
+                func test() {
+                    perform(value: 1, completion: {})
+                }
+            }
+            """,
+        ]) { directory in
+            let extensionURL = directory.appendingPathComponent("Sources/App/Extension.swift")
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Extension.swift --rules trailingClosures --cache ignore --quiet"
+            ), .ok)
+            XCTAssertEqual(try String(contentsOf: extensionURL), """
+            extension Worker {
+                func test() {
+                    perform(value: 1) {}
+                }
+            }
+            """)
+        }
+    }
+
+    func testProjectIndexDoesNotUseMemberSignatureForQualifiedCallWithUnknownReceiver() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Worker.swift": """
+            struct Worker {
+                func perform(value: Int, completion: () -> Void) {}
+            }
+            """,
+            "Sources/App/Call.swift": "external.perform(value: 1, completion: {})\n",
+        ]) { directory in
+            let callURL = directory.appendingPathComponent("Sources/App/Call.swift")
+            let input = try String(contentsOf: callURL)
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Call.swift --rules trailingClosures --cache ignore --quiet"
+            ), .ok)
+            XCTAssertEqual(try String(contentsOf: callURL), input)
+        }
+    }
+
+    func testProjectIndexDoesNotConvertAmbiguousLabeledTrailingClosure() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Functions.swift": """
+            func perform(value: Int, completion: () -> Void) {}
+            func perform(value: Int, handler: () -> Void) {}
+            """,
+            "Sources/App/Call.swift": "perform(value: 1, completion: {})\n",
+        ]) { directory in
+            let callURL = directory.appendingPathComponent("Sources/App/Call.swift")
+            let input = try String(contentsOf: callURL)
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Call.swift --rules trailingClosures --cache ignore --quiet"
+            ), .ok)
+            XCTAssertEqual(try String(contentsOf: callURL), input)
+        }
+    }
+
+    func testProjectIndexDoesNotConvertTrailingClosureForSignatureInAnotherModule() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/Library/Functions.swift": "func perform(value: Int, completion: () -> Void) {}\n",
+            "Sources/App/Call.swift": "perform(value: 1, completion: {})\n",
+        ]) { directory in
+            let callURL = directory.appendingPathComponent("Sources/App/Call.swift")
+            let input = try String(contentsOf: callURL)
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Call.swift --rules trailingClosures --cache ignore --quiet"
+            ), .ok)
+            XCTAssertEqual(try String(contentsOf: callURL), input)
+        }
+    }
+
+    func testDisabledProjectIndexDoesNotConvertKnownLabeledTrailingClosure() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Functions.swift": "func perform(value: Int, completion: () -> Void) {}\n",
+            "Sources/App/Call.swift": "perform(value: 1, completion: {})\n",
+        ]) { directory in
+            let callURL = directory.appendingPathComponent("Sources/App/Call.swift")
+            let input = try String(contentsOf: callURL)
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Call.swift --rules trailingClosures --project-index disabled --cache ignore --quiet"
+            ), .ok)
+            XCTAssertEqual(try String(contentsOf: callURL), input)
+        }
+    }
+
+    func testNeverTrailingOverridesKnownProjectSignature() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Functions.swift": "func perform(value: Int, completion: () -> Void) {}\n",
+            "Sources/App/Call.swift": "perform(value: 1, completion: {})\n",
+        ]) { directory in
+            let callURL = directory.appendingPathComponent("Sources/App/Call.swift")
+            let input = try String(contentsOf: callURL)
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Call.swift --rules trailingClosures --never-trailing perform --cache ignore --quiet"
+            ), .ok)
+            XCTAssertEqual(try String(contentsOf: callURL), input)
+        }
+    }
+
+    func testLocalFunctionIndexRetainsModulesFromOnDemandProjectIndex() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Type.swift": "struct Example {}\n",
+            "Sources/App/Input.swift": """
+            extension Example {
+                public func bar() {}
+            }
+
+            private struct Worker {
+                func perform(value _: Int, count _: Int) {}
+
+                func perform(value: Int) {
+                    perform(value: value, count: 1)
+                }
+            }
+            """,
+        ]) { directory in
+            let inputURL = directory.appendingPathComponent("Sources/App/Input.swift")
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Input.swift --rules redundantOverload,redundantPublic --overload-visibility file --cache \(cacheURL.path) --quiet"
+            ), .ok)
+
+            let inputIndex = try XCTUnwrap(readSourceIndexes(at: cacheURL).first { key, _ in
+                key.hasSuffix("/Input.swift")
+            }?.value)
+            XCTAssertFalse(inputIndex.moduleIdentifiers.isEmpty)
+            XCTAssertTrue(inputIndex.includesFunctionReferences)
+            XCTAssertTrue(try String(contentsOf: inputURL).contains("func perform(value _: Int, count _: Int = 1)"))
+        }
+    }
+
+    func testProjectIndexChangeInvalidatesFormattingCache() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Type.swift": "public struct Foo {}",
+            "Sources/App/Extension.swift": """
+            extension Foo {
+                public func bar() {}
+            }
+            """,
+        ]) { directory in
+            let typeURL = directory.appendingPathComponent("Sources/App/Type.swift")
+            let extensionURL = directory.appendingPathComponent("Sources/App/Extension.swift")
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            let arguments = "Sources/App/Extension.swift --rules redundantPublic --cache \(cacheURL.path) --quiet"
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(in: directory.path, with: arguments), .ok)
+            XCTAssertEqual(try String(contentsOf: extensionURL), """
+            extension Foo {
+                public func bar() {}
+            }
+            """)
+
+            let originalIndexes = try readSourceIndexes(at: cacheURL)
+
+            try "struct Foo {}".write(to: typeURL, atomically: true, encoding: .utf8)
+
+            XCTAssertEqual(CLI.run(in: directory.path, with: arguments), .ok)
+            XCTAssertEqual(try String(contentsOf: extensionURL), """
+            extension Foo {
+                func bar() {}
+            }
+            """)
+
+            // Persist the new source snapshot after formatting changed the extension itself.
+            XCTAssertEqual(CLI.run(in: directory.path, with: arguments), .ok)
+            let updatedIndexes = try readSourceIndexes(at: cacheURL)
+            XCTAssertEqual(Set(updatedIndexes.keys), Set(originalIndexes.keys))
+            let packageKey = try XCTUnwrap(originalIndexes.keys.first(where: { $0.hasSuffix("/Package.swift") }))
+            XCTAssertEqual(updatedIndexes[packageKey], originalIndexes[packageKey])
+            for fileURL in [typeURL, extensionURL] {
+                let key = try XCTUnwrap(updatedIndexes.keys.first(where: { $0.hasSuffix("/" + fileURL.lastPathComponent) }))
+                XCTAssertEqual(updatedIndexes[key]?.contentHash, try computeHash(String(contentsOf: fileURL)))
+            }
+        }
+    }
+
+    func testProjectIndexPreservesSelfInProjectAutoclosureCall() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Autoclosure.swift": """
+            func verify(_ expression: @autoclosure () -> Bool) {}
+            """,
+            "Sources/App/Use.swift": """
+            class Foo {
+                let value = true
+                func run() {
+                    verify(self.value)
+                }
+            }
+            """,
+        ]) { directory in
+            let useURL = directory.appendingPathComponent("Sources/App/Use.swift")
+            let input = try String(contentsOf: useURL)
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Use.swift --rules redundantSelf --swift-version 5.4 --cache ignore --quiet"
+            ), .ok)
+            XCTAssertEqual(try String(contentsOf: useURL), input)
+        }
+    }
+
+    func testProjectIndexDoesNotPreserveSelfForAutoclosureInAnotherModule() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/Library/Autoclosure.swift": """
+            func verify(_ expression: @autoclosure () -> Bool) {}
+            """,
+            "Sources/App/Use.swift": """
+            class Foo {
+                let value = true
+                func run() {
+                    verify(self.value)
+                }
+            }
+            """,
+        ]) { directory in
+            let useURL = directory.appendingPathComponent("Sources/App/Use.swift")
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Use.swift --rules redundantSelf --swift-version 5.4 --cache ignore --quiet"
+            ), .ok)
+            XCTAssertEqual(try String(contentsOf: useURL), """
+            class Foo {
+                let value = true
+                func run() {
+                    verify(value)
+                }
+            }
+            """)
+        }
+    }
+
+    func testDisabledProjectIndexDoesNotPreserveSelfInProjectAutoclosureCall() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Autoclosure.swift": """
+            func verify(_ expression: @autoclosure () -> Bool) {}
+            """,
+            "Sources/App/Use.swift": """
+            class Foo {
+                let value = true
+                func run() {
+                    verify(self.value)
+                }
+            }
+            """,
+        ]) { directory in
+            let useURL = directory.appendingPathComponent("Sources/App/Use.swift")
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Use.swift --rules redundantSelf --swift-version 5.4 --project-index disabled --cache ignore --quiet"
+            ), .ok)
+            XCTAssertEqual(try String(contentsOf: useURL), """
+            class Foo {
+                let value = true
+                func run() {
+                    verify(value)
+                }
+            }
+            """)
+        }
+    }
+
+    func testProjectIndexInsertsSelfForMembersDeclaredInOtherFiles() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Type.swift": """
+            struct Foo {
+                var value = 0
+                static var shared = 0
+                func update() {}
+            }
+            """,
+            "Sources/App/Members.swift": """
+            extension Foo {
+                func extensionMethod() {}
+            }
+            """,
+            "Sources/App/Use.swift": """
+            var globalValue = 0
+            func globalFunction() {}
+
+            extension Foo {
+                mutating func run() {
+                    value += 1
+                    update()
+                    extensionMethod()
+                    globalValue += 1
+                    globalFunction()
+                }
+
+                static func reset() {
+                    shared = 0
+                }
+
+                func shadowed() {
+                    let value = 1
+                    print(value)
+                }
+            }
+            """,
+        ]) { directory in
+            let useURL = directory.appendingPathComponent("Sources/App/Use.swift")
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Use.swift --rules redundantSelf --self insert --cache ignore --quiet"
+            ), .ok)
+            XCTAssertEqual(try String(contentsOf: useURL), """
+            var globalValue = 0
+            func globalFunction() {}
+
+            extension Foo {
+                mutating func run() {
+                    self.value += 1
+                    self.update()
+                    self.extensionMethod()
+                    globalValue += 1
+                    globalFunction()
+                }
+
+                static func reset() {
+                    self.shared = 0
+                }
+
+                func shadowed() {
+                    let value = 1
+                    print(value)
+                }
+            }
+            """)
+        }
+    }
+
+    func testProjectIndexInsertsSelfInQualifiedExtension() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Type.swift": """
+            struct Outer {
+                struct Inner {
+                    var value = 0
+                }
+            }
+            """,
+            "Sources/App/Use.swift": """
+            extension Outer.Inner {
+                mutating func update() {
+                    value = 1
+                }
+            }
+            """,
+        ]) { directory in
+            let useURL = directory.appendingPathComponent("Sources/App/Use.swift")
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Use.swift --rules redundantSelf --self insert --cache ignore --quiet"
+            ), .ok)
+            XCTAssertEqual(try String(contentsOf: useURL), """
+            extension Outer.Inner {
+                mutating func update() {
+                    self.value = 1
+                }
+            }
+            """)
+        }
+    }
+
+    func testProjectIndexDoesNotInsertSelfForMemberInAnotherModule() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/Library/Type.swift": "struct Foo { var value = 0 }",
+            "Sources/App/Use.swift": """
+            extension Foo {
+                func update() {
+                    value = 1
+                }
+            }
+            """,
+        ]) { directory in
+            let useURL = directory.appendingPathComponent("Sources/App/Use.swift")
+            let input = try String(contentsOf: useURL)
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Use.swift --rules redundantSelf --self insert --cache ignore --quiet"
+            ), .ok)
+            XCTAssertEqual(try String(contentsOf: useURL), input)
+        }
+    }
+
+    func testDisabledProjectIndexDoesNotInsertSelfForMemberInOtherFile() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Type.swift": "struct Foo { var value = 0 }",
+            "Sources/App/Use.swift": """
+            extension Foo {
+                func update() {
+                    value = 1
+                }
+            }
+            """,
+        ]) { directory in
+            let useURL = directory.appendingPathComponent("Sources/App/Use.swift")
+            let input = try String(contentsOf: useURL)
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(
+                in: directory.path,
+                with: "Sources/App/Use.swift --rules redundantSelf --self insert --project-index disabled --cache ignore --quiet"
+            ), .ok)
+            XCTAssertEqual(try String(contentsOf: useURL), input)
+        }
+    }
+
+    func testProjectMemberChangeInvalidatesFormattingCache() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Type.swift": "struct Foo {}",
+            "Sources/App/Use.swift": """
+            extension Foo {
+                func update() {
+                    value = 1
+                }
+            }
+            """,
+        ]) { directory in
+            let typeURL = directory.appendingPathComponent("Sources/App/Type.swift")
+            let useURL = directory.appendingPathComponent("Sources/App/Use.swift")
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            let arguments = "Sources/App/Use.swift --rules redundantSelf --self insert --cache \(cacheURL.path) --quiet"
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(in: directory.path, with: arguments), .ok)
+            XCTAssertEqual(try String(contentsOf: useURL), """
+            extension Foo {
+                func update() {
+                    value = 1
+                }
+            }
+            """)
+
+            try "struct Foo { var value = 0 }".write(to: typeURL, atomically: true, encoding: .utf8)
+
+            XCTAssertEqual(CLI.run(in: directory.path, with: arguments), .ok)
+            XCTAssertEqual(try String(contentsOf: useURL), """
+            extension Foo {
+                func update() {
+                    self.value = 1
+                }
+            }
+            """)
+        }
+    }
+
+    func testAutoclosureChangeInvalidatesFormattingCache() throws {
+        try withTmpDirectory([
+            "Package.swift": "// Package marker",
+            "Sources/App/Autoclosure.swift": """
+            func verify(_ expression: @autoclosure () -> Bool) {}
+            """,
+            "Sources/App/Use.swift": """
+            class Foo {
+                let value = true
+                func run() {
+                    verify(self.value)
+                }
+            }
+            """,
+        ]) { directory in
+            let autoclosureURL = directory.appendingPathComponent("Sources/App/Autoclosure.swift")
+            let useURL = directory.appendingPathComponent("Sources/App/Use.swift")
+            let cacheURL = directory.appendingPathComponent("swiftformat.cache")
+            let arguments = "Sources/App/Use.swift --rules redundantSelf --swift-version 5.4 --cache \(cacheURL.path) --quiet"
+            CLI.print = { _, _ in }
+
+            XCTAssertEqual(CLI.run(in: directory.path, with: arguments), .ok)
+            try "func verify(_ expression: () -> Bool) {}".write(
+                to: autoclosureURL,
+                atomically: true,
+                encoding: .utf8
+            )
+            XCTAssertEqual(CLI.run(in: directory.path, with: arguments), .ok)
+            XCTAssertEqual(try String(contentsOf: useURL), """
+            class Foo {
+                let value = true
+                func run() {
+                    verify(value)
+                }
+            }
+            """)
+        }
     }
 
     func testCreatesSnapshotWithoutFormattingFiles() throws {
@@ -589,6 +2443,7 @@ final class CommandLineTests: XCTestCase {
             XCTAssertEqual(processArguments([
                 "", sourcesURL.path, testsURL.path,
                 "--snapshot",
+                "--project-index", "disabled",
                 "--cache", "ignore",
             ], in: ""), .ok)
             XCTAssertEqual(try readSnapshot(at: snapshotURL).files, [
@@ -610,6 +2465,7 @@ final class CommandLineTests: XCTestCase {
             XCTAssertEqual(processArguments([
                 "", inputURL.path,
                 "--snapshot",
+                "--project-index", "disabled",
                 "--cache", "ignore",
             ], in: ""), .ok)
             XCTAssertEqual(try readSnapshot(at: snapshotURL).files, [
@@ -851,6 +2707,7 @@ final class CommandLineTests: XCTestCase {
             let arguments = [
                 "", directory.path,
                 "--snapshot", snapshotURL.path,
+                "--project-index", "disabled",
                 "--cache", "ignore",
             ]
             CLI.print = { _, _ in }
@@ -1050,6 +2907,24 @@ final class CommandLineTests: XCTestCase {
         }
     }
 
+    func testConcurrentPerformLimitsConcurrency() {
+        let lock = NSLock()
+        var running = 0, maxRunning = 0, completed = Set<Int>()
+        concurrentPerform(iterations: 50, maxConcurrency: 2) { index in
+            lock.lock()
+            running += 1
+            maxRunning = max(maxRunning, running)
+            lock.unlock()
+            Thread.sleep(forTimeInterval: 0.001)
+            lock.lock()
+            running -= 1
+            completed.insert(index)
+            lock.unlock()
+        }
+        XCTAssertEqual(completed, Set(0 ..< 50))
+        XCTAssertLessThanOrEqual(maxRunning, 2)
+    }
+
     func testInvalidMaxConcurrentFilesOptionFails() {
         var error = ""
         CLI.print = { message, type in
@@ -1139,7 +3014,7 @@ final class CommandLineTests: XCTestCase {
                 }
             }
             let testDir = url.deletingLastPathComponent().path
-            XCTAssertEqual(CLI.run(in: testDir, with: "test.swift --lint --disable wrapClosureBodies --wrap-closure-bodies always --cache ignore"), .ok)
+            XCTAssertEqual(CLI.run(in: testDir, with: "test.swift --lint --disable wrapClosureBodies --wrap-closure-bodies always --cache ignore --project-index disabled"), .ok)
             XCTAssert(warnings.contains("warning: --wrap-closure-bodies option has no effect when wrapClosureBodies rule is disabled"), "\(warnings)")
         }
     }
@@ -1206,7 +3081,7 @@ final class CommandLineTests: XCTestCase {
             CLI.print = { _, _ in }
 
             XCTAssertEqual(
-                CLI.run(in: testDir, with: "test.swift --config config1.swiftformat --config config2.swiftformat"),
+                CLI.run(in: testDir, with: "test.swift --config config1.swiftformat --config config2.swiftformat --project-index disabled"),
                 .ok
             )
 
@@ -1245,7 +3120,7 @@ final class CommandLineTests: XCTestCase {
             CLI.print = { _, _ in }
 
             XCTAssertEqual(
-                CLI.run(in: testDir, with: "test.swift --config config1.swiftformat,config2.swiftformat"),
+                CLI.run(in: testDir, with: "test.swift --config config1.swiftformat,config2.swiftformat --project-index disabled"),
                 .ok
             )
 
@@ -1366,10 +3241,11 @@ final class CommandLineTests: XCTestCase {
             }
         }
 
-        try withTmpFiles([
-            "foo/bar/baz.swift": "",
-        ]) { url in
-            _ = processArguments(["", url.path, "--trailing-commas", "collections-only", "--swift-version", "6.0"], in: "")
+        try withTmpFiles(["foo/bar/baz.swift": ""]) { url in
+            _ = processArguments([
+                "", url.path, "--trailing-commas", "collections-only", "--swift-version", "6.0",
+                "--project-index", "disabled", "--cache", "ignore",
+            ], in: "")
         }
 
         // Should not contain the deprecation warning about --commas
@@ -1550,6 +3426,7 @@ final class CommandLineTests: XCTestCase {
             "",
             configURL.deletingLastPathComponent().path,
             "--config", configURL.path,
+            "--project-index", "disabled",
         ], in: "")
 
         XCTAssertEqual(try String(contentsOf: nonTestFile, encoding: .utf8), """
@@ -1634,6 +3511,7 @@ final class CommandLineTests: XCTestCase {
             "",
             configURL.deletingLastPathComponent().path,
             "--config", configURL.path,
+            "--project-index", "disabled",
         ], in: "")
 
         // Created after 8/31/26, so is converted to Swift Testing
@@ -1756,6 +3634,7 @@ final class CommandLineTests: XCTestCase {
             "",
             configURL.deletingLastPathComponent().path,
             "--base-config", configURL.path,
+            "--project-index", "disabled",
         ], in: "")
 
         XCTAssertEqual(try String(contentsOf: nonTestFile, encoding: .utf8), """
@@ -1812,7 +3691,7 @@ final class CommandLineTests: XCTestCase {
             "Sources/Foo.swift": input,
             "Tests/FooTests.swift": input,
         ]) { directory in
-            _ = processArguments(["", directory.path], in: "")
+            _ = processArguments(["", directory.path, "--project-index", "disabled"], in: "")
 
             XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("Sources/Foo.swift"), encoding: .utf8), """
             func foo() {
@@ -1865,7 +3744,7 @@ final class CommandLineTests: XCTestCase {
             "Module/Sources/Bar.swift": input,
             "Module/Tests/BarTests.swift": input,
         ]) { directory in
-            _ = processArguments(["", directory.path], in: "")
+            _ = processArguments(["", directory.path, "--project-index", "disabled"], in: "")
 
             XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("Sources/Foo.swift"), encoding: .utf8), """
             func foo() {
@@ -1930,7 +3809,7 @@ final class CommandLineTests: XCTestCase {
             "Tests/FooTests.swift": input,
             "Tests/FeatureTests.swift": input,
         ]) { directory in
-            _ = processArguments(["", directory.path], in: "")
+            _ = processArguments(["", directory.path, "--project-index", "disabled"], in: "")
 
             XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("Sources/Foo.swift"), encoding: .utf8), """
             func foo() {
@@ -1982,7 +3861,7 @@ final class CommandLineTests: XCTestCase {
             "Tests/FooTests.swift": input,
         ]) { directory in
             _ = processArguments([
-                "", directory.path, "--rules", "trailingCommas,indent",
+                "", directory.path, "--rules", "trailingCommas,indent", "--project-index", "disabled",
             ], in: "")
 
             // The .swift-version applies to all files, not just those matching the filter
@@ -2250,7 +4129,7 @@ final class CommandLineTests: XCTestCase {
             "build/.swift-version": "5.9\n",
         ]) { url in
             let rootDir = url.deletingLastPathComponent()
-            _ = processArguments(["", rootDir.path], in: rootDir.path)
+            _ = processArguments(["", rootDir.path, "--project-index", "disabled"], in: rootDir.path)
 
             let buildVersionMsgs = logMessages.filter {
                 $0.contains("swift-version") && $0.contains("build")
@@ -2271,7 +4150,7 @@ final class CommandLineTests: XCTestCase {
             "build/.swift-version": "5.9\n",
         ]) { url in
             let rootDir = url.deletingLastPathComponent()
-            _ = processArguments(["", rootDir.path], in: rootDir.path)
+            _ = processArguments(["", rootDir.path, "--project-index", "disabled"], in: rootDir.path)
 
             let buildVersionMsgs = logMessages.filter {
                 $0.contains("swift-version") && $0.contains("build")
@@ -2281,6 +4160,234 @@ final class CommandLineTests: XCTestCase {
                 "Expected no swift-version messages from build directory excluded by root config, got: \(buildVersionMsgs)"
             )
         }
+    }
+
+    func testSwiftVersionReadFromPackageManifest() throws {
+        var errors = [String]()
+        var logMessages = [String]()
+        CLI.print = { message, type in
+            if type == .error {
+                errors.append(message)
+            }
+            logMessages.append(message)
+        }
+
+        let input = """
+        func foo(
+            foo: Foo,
+            bar: Bar
+        ) {}
+        """
+
+        try withTmpDirectory([
+            "A/Package.swift": "// swift-tools-version:6.1\n",
+            "A/Sources/Foo.swift": input,
+            "B/Package.swift": "// swift-tools-version: 6.0\nimport PackageDescription\n",
+            "B/Sources/Foo.swift": input,
+        ]) { directory in
+            _ = processArguments([
+                "", directory.path, "--rules", "trailingCommas", "--project-index", "disabled",
+            ], in: "")
+
+            // Trailing commas in parameter lists require Swift 6.1
+            XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("A/Sources/Foo.swift"), encoding: .utf8), """
+            func foo(
+                foo: Foo,
+                bar: Bar,
+            ) {}
+            """)
+            XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("B/Sources/Foo.swift"), encoding: .utf8), input)
+
+            for (path, version) in [("A/Package.swift", "6.1"), ("B/Package.swift", "6.0")] {
+                let manifest = directory.appendingPathComponent(path).path
+                let message = "Reading swift-tools-version from \(manifest) (version \(version))"
+                XCTAssert(logMessages.contains(message), "\(logMessages)")
+            }
+        }
+
+        XCTAssertEqual(errors, [])
+    }
+
+    func testSwiftVersionFromPackageManifestUsesLowestVersionSpecificManifest() throws {
+        var errors = [String]()
+        var logMessages = [String]()
+        CLI.print = { message, type in
+            if type == .error {
+                errors.append(message)
+            }
+            logMessages.append(message)
+        }
+
+        let input = """
+        func foo(
+            foo: Foo,
+            bar: Bar
+        ) {}
+        """
+        let output = """
+        func foo(
+            foo: Foo,
+            bar: Bar,
+        ) {}
+        """
+
+        try withTmpDirectory([
+            "Package.swift": "// swift-tools-version:6.1\n",
+            "Package@swift-6.2.swift": "// swift-tools-version:6.2\n",
+            "Sources/Foo.swift": input,
+        ]) { directory in
+            let file = directory.appendingPathComponent("Sources/Foo.swift")
+            _ = processArguments(["", file.path, "--rules", "trailingCommas", "--project-index", "disabled"], in: "")
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), output)
+        }
+
+        // A manifest for an older compiler lowers the version
+        try withTmpDirectory([
+            "Package.swift": "// swift-tools-version:6.1\n",
+            "Package@swift-6.0.swift": "// swift-tools-version:6.0\n",
+            "Sources/Foo.swift": input,
+        ]) { directory in
+            let file = directory.appendingPathComponent("Sources/Foo.swift")
+            _ = processArguments(["", file.path, "--rules", "trailingCommas", "--project-index", "disabled"], in: "")
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), input)
+
+            let manifest = directory.appendingPathComponent("Package@swift-6.0.swift").path
+            XCTAssert(logMessages.contains("Reading swift-tools-version from \(manifest) (version 6.0)"), "\(logMessages)")
+        }
+
+        XCTAssertEqual(errors, [])
+    }
+
+    func testSwiftVersionFromPackageManifestDoesNotOverrideSpecifiedVersion() throws {
+        var errors = [String]()
+        CLI.print = { message, type in
+            if type == .error {
+                errors.append(message)
+            }
+        }
+
+        let input = """
+        func foo(
+            foo: Foo,
+            bar: Bar
+        ) {}
+        """
+
+        try withTmpDirectory([
+            "A/.swift-version": "6.0",
+            "A/Package.swift": "// swift-tools-version:6.1\n",
+            "A/Foo.swift": input,
+            "B/.swiftformat": "--swift-version 6.0",
+            "B/Package.swift": "// swift-tools-version:6.1\n",
+            "B/Foo.swift": input,
+            "C/.swiftformat": "--swift-version 6.0",
+            "C/Packages/Foo/Package.swift": "// swift-tools-version:6.1\n",
+            "C/Packages/Foo/Foo.swift": input,
+            "D/Package.swift": "// swift-tools-version:6.1\n",
+            "D/Sub/.swiftformat": "--swift-version 6.0",
+            "D/Sub/Pkg/Package.swift": "// swift-tools-version:6.1\n",
+            "D/Sub/Pkg/Foo.swift": input,
+        ]) { directory in
+            _ = processArguments([
+                "", directory.path, "--rules", "trailingCommas", "--project-index", "disabled",
+            ], in: "")
+
+            for path in ["A/Foo.swift", "B/Foo.swift", "C/Packages/Foo/Foo.swift", "D/Sub/Pkg/Foo.swift"] {
+                XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent(path), encoding: .utf8), input, path)
+            }
+        }
+
+        XCTAssertEqual(errors, [])
+    }
+
+    func testPackageManifestNotReadWhenSwiftVersionSpecifiedOnCommandLine() throws {
+        var errors = [String]()
+        var logMessages = [String]()
+        CLI.print = { message, type in
+            if type == .error {
+                errors.append(message)
+            }
+            logMessages.append(message)
+        }
+
+        try withTmpDirectory([
+            "Package.swift": "// swift-tools-version:6.1\n",
+            "Sources/Foo.swift": "let foo = 5\n",
+        ]) { directory in
+            _ = processArguments([
+                "", directory.path, "--swift-version", "6.0", "--project-index", "disabled",
+            ], in: "")
+
+            XCTAssertFalse(logMessages.contains { $0.contains("swift-tools-version") }, "\(logMessages)")
+        }
+
+        XCTAssertEqual(errors, [])
+    }
+
+    func testPackageManifestNotReadFromExcludedDirectory() throws {
+        var logMessages = [String]()
+        CLI.print = { message, _ in
+            logMessages.append(message)
+        }
+
+        try withTmpDirectory([
+            "main.swift": "let x = 1\n",
+            "Vendor/.swiftformat": "--exclude .\n",
+            "Vendor/Package.swift": "// swift-tools-version:6.1\n",
+        ]) { directory in
+            _ = processArguments(["", directory.path, "--project-index", "disabled"], in: "")
+
+            XCTAssertFalse(logMessages.contains { $0.contains("swift-tools-version") }, "\(logMessages)")
+        }
+    }
+
+    func testNestedPackageUsesItsOwnManifestVersion() throws {
+        var errors = [String]()
+        CLI.print = { message, type in
+            if type == .error {
+                errors.append(message)
+            }
+        }
+
+        let input = """
+        func foo(
+            foo: Foo,
+            bar: Bar
+        ) {}
+        """
+
+        try withTmpDirectory([
+            "Package.swift": "// swift-tools-version:6.1\n",
+            "Sources/Foo.swift": input,
+            "Examples/Package.swift": "// swift-tools-version:6.0\n",
+            "Examples/Foo.swift": input,
+        ]) { directory in
+            _ = processArguments([
+                "", directory.path, "--rules", "trailingCommas", "--project-index", "disabled",
+            ], in: "")
+
+            XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("Sources/Foo.swift"), encoding: .utf8), """
+            func foo(
+                foo: Foo,
+                bar: Bar,
+            ) {}
+            """)
+            XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("Examples/Foo.swift"), encoding: .utf8), input)
+        }
+
+        XCTAssertEqual(errors, [])
+    }
+
+    func testParseSwiftToolsVersion() {
+        XCTAssertEqual(parseSwiftToolsVersion("// swift-tools-version:5.9\n"), "5.9")
+        XCTAssertEqual(parseSwiftToolsVersion("// swift-tools-version: 6.0\nimport PackageDescription"), "6.0")
+        XCTAssertEqual(parseSwiftToolsVersion("//swift-tools-version:5.7.1"), "5.7.1")
+        XCTAssertEqual(parseSwiftToolsVersion("\n// swift-tools-version:5.10\n"), "5.10")
+        XCTAssertNil(parseSwiftToolsVersion("import PackageDescription\n"))
+        XCTAssertNil(parseSwiftToolsVersion("// swift-tools-version 5.9\n"))
+        XCTAssertNil(parseSwiftToolsVersion("// swift-tools-version:\n"))
+        XCTAssertNil(parseSwiftToolsVersion("/* swift-tools-version:5.9 */\n"))
+        XCTAssertNil(parseSwiftToolsVersion("// Package manifest\n"))
     }
 
     func testBuildDirectoriesExcludedByDefault() throws {
@@ -2665,8 +4772,8 @@ final class CommandLineTests: XCTestCase {
             _ = processArguments([
                 "",
                 "--lint",
-                "--reporter",
-                "json",
+                "--reporter", "json",
+                "--project-index", "disabled",
                 url.path,
             ], in: "")
         }
@@ -2702,8 +4809,8 @@ final class CommandLineTests: XCTestCase {
             _ = processArguments([
                 "",
                 "--lint",
-                "--report",
-                outputURL.path,
+                "--report", outputURL.path,
+                "--project-index", "disabled",
                 url.path,
             ], in: "")
         }
@@ -2796,8 +4903,8 @@ final class CommandLineTests: XCTestCase {
             _ = processArguments([
                 "",
                 "--lint",
-                "--reporter",
-                "github-actions-log",
+                "--reporter", "github-actions-log",
+                "--project-index", "disabled",
                 url.path,
             ],
             environment: ["GITHUB_WORKSPACE": url.deletingLastPathComponent().path],
@@ -2822,8 +4929,7 @@ final class CommandLineTests: XCTestCase {
             _ = processArguments([
                 "",
                 "--lint",
-                "--reporter",
-                "github-action-log",
+                "--reporter", "github-action-log",
                 url.path,
             ], in: "")
         }
@@ -2848,8 +4954,8 @@ final class CommandLineTests: XCTestCase {
             _ = processArguments([
                 "",
                 "--lint",
-                "--reporter",
-                "xml",
+                "--reporter", "xml",
+                "--project-index", "disabled",
                 url.path,
             ], in: "")
         }
@@ -2883,13 +4989,32 @@ final class CommandLineTests: XCTestCase {
             _ = processArguments([
                 "",
                 "--lint",
-                "--report",
-                outputURL.path,
+                "--report", outputURL.path,
+                "--project-index", "disabled",
                 url.path,
             ], in: "")
         }
         let output = try String(contentsOf: outputURL)
         XCTAssert(output.contains("<error line=\"1\" column=\"0\" severity=\"warning\""))
+    }
+
+    func testTemporaryFileHelperRemovesItsDirectory() throws {
+        var temporaryDirectory: URL?
+        try withTmpFile("Nested/Input.swift", contents: "") { url in
+            temporaryDirectory = url.deletingLastPathComponent().deletingLastPathComponent()
+            XCTAssert(FileManager.default.fileExists(atPath: url.path))
+        }
+        XCTAssertFalse(try FileManager.default.fileExists(atPath: XCTUnwrap(temporaryDirectory).path))
+    }
+
+    func testTemporaryFilesHelperRemovesItsDirectoryAfterError() throws {
+        enum TestError: Error { case expected }
+        var temporaryDirectory: URL?
+        XCTAssertThrowsError(try withTmpFiles(["Nested/Input.swift": ""]) { url in
+            temporaryDirectory = url.deletingLastPathComponent().deletingLastPathComponent()
+            throw TestError.expected
+        })
+        XCTAssertFalse(try FileManager.default.fileExists(atPath: XCTUnwrap(temporaryDirectory).path))
     }
 
     func testSARIFReporterEndToEnd() throws {
@@ -2911,8 +5036,8 @@ final class CommandLineTests: XCTestCase {
             _ = processArguments([
                 "",
                 "--lint",
-                "--reporter",
-                "sarif",
+                "--reporter", "sarif",
+                "--project-index", "disabled",
                 url.path,
             ], in: "")
         }
@@ -2927,8 +5052,8 @@ final class CommandLineTests: XCTestCase {
             _ = processArguments([
                 "",
                 "--lint",
-                "--report",
-                outputURL.path,
+                "--report", outputURL.path,
+                "--project-index", "disabled",
                 url.path,
             ], in: "")
         }

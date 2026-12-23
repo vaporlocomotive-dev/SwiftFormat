@@ -118,7 +118,7 @@ extension UIViewController: LayoutManaged {
         #endif
 
         // Workaround for Swift availability selector limitations
-        if #available(iOS 10.0, *), self is UICloudSharingController.Type {
+        if #available(iOS 10, *), self is UICloudSharingController.Type {
             types["availablePermissions"] = .uiCloudSharingPermissionOptions
         }
 
@@ -152,7 +152,7 @@ extension UIViewController: LayoutManaged {
 
     private func copyTabBarItemProps(from oldItem: UITabBarItem, to newItem: UITabBarItem) {
         newItem.badgeValue = oldItem.badgeValue
-        if #available(iOS 10.0, *) {
+        if #available(iOS 10, *) {
             newItem.badgeColor = oldItem.badgeColor
             // TODO: warn if badgeColor unsupported
         }
@@ -180,7 +180,7 @@ extension UIViewController: LayoutManaged {
         }
         tabBarItem = UITabBarItem(tabBarSystemItem: systemItem, tag: 0)
         tabBarItem.badgeValue = oldTabBarItem.badgeValue
-        if #available(iOS 10.0, *) {
+        if #available(iOS 10, *) {
             tabBarItem.badgeColor = oldTabBarItem.badgeColor
             // TODO: warn if badgeColor unsupported
         }
@@ -197,7 +197,7 @@ extension UIViewController: LayoutManaged {
 
     private func updatedBarItem(_ item: UIBarButtonItem?, title: String) -> UIBarButtonItem {
         guard var item = item else {
-            return UIBarButtonItem(title: title, style: .plain, target: nil, action: nil)
+            return .init(title: title, style: .plain, target: nil, action: nil)
         }
         if item.title != title {
             let oldItem = item
@@ -209,7 +209,7 @@ extension UIViewController: LayoutManaged {
 
     private func updatedBarItem(_ item: UIBarButtonItem?, image: UIImage) -> UIBarButtonItem {
         guard var item = item else {
-            return UIBarButtonItem(image: image, style: .plain, target: nil, action: nil)
+            return .init(image: image, style: .plain, target: nil, action: nil)
         }
         if item.image != image {
             let oldItem = item
@@ -221,7 +221,7 @@ extension UIViewController: LayoutManaged {
 
     private func updatedBarItem(_ item: UIBarButtonItem?, systemItem: UIBarButtonItem.SystemItem) -> UIBarButtonItem {
         guard var item = item else {
-            return UIBarButtonItem(barButtonSystemItem: systemItem, target: nil, action: nil)
+            return .init(barButtonSystemItem: systemItem, target: nil, action: nil)
         }
         let oldItem = item
         item = UIBarButtonItem(barButtonSystemItem: systemItem, target: oldItem.target, action: oldItem.action)
@@ -279,12 +279,12 @@ extension UIViewController: LayoutManaged {
         case "navigationItem.rightBarButtonItem.systemItem":
             navigationItem.rightBarButtonItem = updatedBarItem(navigationItem.rightBarButtonItem, systemItem: value as! UIBarButtonItem.SystemItem)
         case "navigationItem.largeTitleDisplayMode":
-            if #available(iOS 11.0, *) {
+            if #available(iOS 11, *) {
                 navigationItem.largeTitleDisplayMode = value as! UINavigationItem.LargeTitleDisplayMode
             }
         case "imageExportPreset": // Used by UIImagePickerController
             // Does nothing on iOS 10 and earlier
-            if #available(iOS 11.0, *) {
+            if #available(iOS 11, *) {
                 fallthrough
             }
         default:
@@ -512,7 +512,7 @@ extension UINavigationBar: TitleTextAttributes {
             delegate = value as? UINavigationBarDelegate
         case "prefersLargeTitles":
             // Does nothing on iOS 10 and earlier
-            if #available(iOS 11.0, *) {
+            if #available(iOS 11, *) {
                 fallthrough
             }
         default:
@@ -776,7 +776,7 @@ extension UISplitViewController {
         switch name {
         case "primaryEdge":
             // Does nothing on iOS 10 and earlier
-            if #available(iOS 11.0, *) {
+            if #available(iOS 11, *) {
                 fallthrough
             }
         default:

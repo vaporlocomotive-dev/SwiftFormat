@@ -309,7 +309,7 @@ public func enumerateFiles(withInputURLs inputURLs: [URL],
                 let options = options
                 schedule {
                     let outputURL = outputURL.map {
-                        URL(fileURLWithPath: $0.path + url.path[inputURL.path.endIndex ..< url.path.endIndex])
+                        $0.appendingPathComponent(url.lastPathComponent)
                     }
                     enumerate(inputURL: url, outputURL: outputURL, options: options)
                 }
@@ -457,6 +457,28 @@ private func processDirectory(_ inputURL: URL, with options: inout Options, logg
         }
     }
     try options.addArguments(baseArgs, in: inputURL.path, logger: logger)
+
+    // Use the package manifest's Swift version, unless a version was specified. The nearest manifest wins.
+    if (options.formatOptions ?? .default).swiftVersion == .undefined || options.swiftVersionIsInferred,
+       !options.shouldSkipFile(inputURL),
+       let version = configQueue.sync(execute: { swiftToolsVersion(inPackageAt: inputURL, logger: logger) })
+    {
+        options.formatOptions?.swiftVersion = version
+        options.swiftVersionIsInferred = true
+    }
+}
+
+private var swiftToolsVersionCache = [URL: Version?]()
+private func swiftToolsVersion(inPackageAt directory: URL, logger: Logger?) -> Version? {
+    if let version = swiftToolsVersionCache[directory] {
+        return version
+    }
+    let result = minimumSwiftToolsVersion(inPackageAt: directory)
+    if let result {
+        logger?.info("Reading swift-tools-version from \(result.manifest.path) (version \(result.version))")
+    }
+    swiftToolsVersionCache[directory] = .some(result?.version)
+    return result?.version
 }
 
 private func parseConfigArguments(in inputURL: URL, options: Options, logger: Logger?) throws -> [[String: String]] {
@@ -498,6 +520,42 @@ private func parseConfigArguments(in inputURL: URL, options: Options, logger: Lo
         }
     }
     return args
+}
+
+/// The lowest `swift-tools-version` declared by the package manifests in the specified directory.
+/// Version-specific manifests like `Package@swift-5.9.swift` let older compilers build the package.
+func minimumSwiftToolsVersion(inPackageAt directory: URL) -> (version: Version, manifest: URL)? {
+    let manager = FileManager.default
+    guard manager.fileExists(atPath: directory.appendingPathComponent("Package.swift").path) else {
+        return nil
+    }
+    let names = (try? manager.contentsOfDirectory(atPath: directory.path))?.filter { name in
+        name == "Package.swift" || (name.hasPrefix("Package@swift-") && name.hasSuffix(".swift"))
+    } ?? []
+    return names.compactMap { name in
+        let url = directory.appendingPathComponent(name)
+        return (try? String(contentsOf: url, encoding: .utf8)).flatMap(parseSwiftToolsVersion).map { ($0, url) }
+    }.min { $0.version < $1.version }
+}
+
+/// Parses the `// swift-tools-version:x.y` comment at the start of a package manifest
+func parseSwiftToolsVersion(_ manifest: String) -> Version? {
+    let line = manifest.drop(while: \.isWhitespace).prefix(while: { !$0.isNewline })
+    guard line.hasPrefix("//") else {
+        return nil
+    }
+    let comment = line.dropFirst(2).drop(while: \.isWhitespace)
+    let label = "swift-tools-version"
+    guard comment.lowercased().hasPrefix(label) else {
+        return nil
+    }
+    let value = comment.dropFirst(label.count).drop(while: \.isWhitespace)
+    guard value.first == ":" else {
+        return nil
+    }
+    let versionString = value.dropFirst().drop(while: \.isWhitespace)
+        .prefix(while: { $0 == "." || ("0" ... "9").contains($0) })
+    return Version(rawValue: String(versionString))
 }
 
 /// Line and column offset in source
@@ -692,6 +750,28 @@ public func applyRules(
     logger: Logger? = nil,
     maxIterations: Int = 10
 ) throws -> (tokens: [Token], changes: [Formatter.Change]) {
+    try applyRules(
+        originalRules,
+        to: originalTokens,
+        with: options,
+        trackChanges: trackChanges,
+        range: originalRange,
+        logger: logger,
+        maxIterations: maxIterations,
+        context: .empty
+    )
+}
+
+func applyRules(
+    _ originalRules: [FormatRule],
+    to originalTokens: [Token],
+    with options: FormatOptions,
+    trackChanges: Bool,
+    range originalRange: Range<Int>?,
+    logger: Logger? = nil,
+    maxIterations: Int = 10,
+    context: FormattingContext
+) throws -> (tokens: [Token], changes: [Formatter.Change]) {
     precondition(maxIterations > 1)
 
     let originalRules = originalRules.sorted()
@@ -768,16 +848,19 @@ public func applyRules(
     // Recursively apply rules until no changes are detected
     let group = DispatchGroup()
     let queue = DispatchQueue(label: "swiftformat.formatting", qos: .userInteractive)
-    // The previous polling loop gave each rule between one and two wall-clock timeout intervals.
+    // Doubled because the timeout used to be measured in wall-clock time and only re-armed when
+    // the waiting thread noticed a new rule, which gave each rule between 1x and 2x the timeout.
     let timeout = 2 * (options.timeout + TimeInterval(originalTokens.count) / 1000)
-    let pollInterval = min(timeout, 0.1)
     var changes = [Formatter.Change]()
     var lastChanges = [Formatter.Change]()
     for iteration in 0 ..< maxIterations {
         let formatter = Formatter(tokens, options: options,
                                   trackChanges: trackChanges, range: range,
-                                  logger: logger)
+                                  logger: logger, context: context)
         let progress = RuleProgress()
+        // The project index is shared by every file, so building it (or waiting for another file
+        // to build it) is not charged to whichever rule happens to request it first.
+        formatter.projectIndexRequestStateChanged = { progress.setIndexing($0) }
         queue.async(group: group) {
             for (index, rule) in rules.enumerated() {
                 progress.begin(ruleAt: index)
@@ -787,10 +870,12 @@ public func applyRules(
             // the rules ran on, so the formatter is never touched from two threads at once.
             formatter.clearDerivedCaches()
         }
-        // CPU time can lag far behind wall-clock time on a busy machine.
+        // Each rule is allowed `timeout` seconds of CPU time (see `RuleProgress`). Poll rather than
+        // waiting for the whole timeout, as CPU time can lag far behind wall-clock time on a busy machine.
+        let pollInterval = min(timeout, 0.1)
         while group.wait(timeout: .now() + pollInterval) == .timedOut {
             guard let timedOut = progress.timeout(after: timeout),
-                  // The rules may have finished since the last wait.
+                  // The rules may have finished since the last wait
                   group.wait(timeout: .now()) == .timedOut
             else {
                 continue
@@ -969,12 +1054,26 @@ func stripMarkdown(_ input: String) -> String {
     return result
 }
 
-/// Tracks the current rule's CPU time across the formatting queue and the waiting thread.
-/// Where per-thread CPU time is unavailable, the rule's wall-clock time is used.
+/// The rule currently being applied, shared between the formatting queue and the waiting thread.
+///
+/// The rule timeout exists to catch rules that never terminate, so it is measured in CPU time used by
+/// the thread applying the rule rather than in wall-clock time. Otherwise a rule that is merely waiting
+/// for a CPU – for example when many files are formatted concurrently on a loaded CI machine – would be
+/// reported as having timed out. Where per-thread CPU time is unavailable, wall-clock time since the
+/// rule started is used instead.
+///
+/// Waiting for a thread to run the rules on is not counted against any rule, but is limited separately
+/// and reported as overload rather than as a rule bug, so that a real stall still fails instead of hanging.
+/// Building the shared project index is not counted against the rule that requested it either, but has
+/// its own wall-clock limit instead (see `setIndexing(_:)`).
 final class RuleProgress {
     enum Timeout: Equatable {
+        /// The rule at `index` exceeded the timeout.
         case rule(index: Int)
+        /// No rule started within `limit` seconds of the progress being created.
         case notStarted(limit: TimeInterval)
+        /// Building the project index, or waiting for another file to build it, did not finish within `limit` seconds.
+        case projectIndex(limit: TimeInterval)
 
         func message(for rules: [FormatRule]) -> String {
             switch self {
@@ -982,25 +1081,43 @@ final class RuleProgress {
                 return "\(rules[index].name) rule timed out"
             case let .notStarted(limit):
                 return "formatting did not start within \(Int(limit.rounded(.up)))s (the system may be overloaded)"
+            case let .projectIndex(limit):
+                return "building the project index did not finish within \(Int(limit.rounded(.up)))s"
             }
         }
     }
 
-    /// Backstop for rules that block without using CPU or wait indefinitely for a worker thread.
+    /// Wall-clock backstop, as a multiple of the timeout, for a rule that blocks without using CPU,
+    /// and for rules that never get a thread to run on.
     static let wallClockLimitFactor: TimeInterval = 10
 
+    /// Wall-clock limit for building the project index, or waiting for another file to build it.
+    /// The index scales with the size of the project rather than the file, so this is a fixed limit
+    /// rather than a multiple of the rule timeout. It only exists to fail instead of hanging.
+    let projectIndexTimeLimit: TimeInterval
+
     private struct Start {
-        let index: Int
-        let uptimeNanoseconds: UInt64
-        let clock: ThreadCPUClock?
-        let cpuTime: TimeInterval?
+        var index: Int
+        var uptimeNanoseconds: UInt64
+        var clock: ThreadCPUClock?
+        var cpuTime: TimeInterval?
+        /// Time spent building the project index that has finished.
+        var excludedNanoseconds: UInt64 = 0
+        var excludedCPUTime: TimeInterval = 0
+        /// When building the project index in progress started, if any.
+        var indexing: (uptimeNanoseconds: UInt64, cpuTime: TimeInterval?)?
     }
 
     private let queue = DispatchQueue(label: "swiftformat.ruleprogress")
+    /// Create the progress immediately before dispatching the rules, as this is when waiting starts.
     private let createdUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds
     private var start: Start?
 
-    /// Called on the formatting thread immediately before applying a rule.
+    init(projectIndexTimeLimit: TimeInterval = 300) {
+        self.projectIndexTimeLimit = projectIndexTimeLimit
+    }
+
+    /// Must be called on the thread that applies the rule, immediately before applying it.
     func begin(ruleAt index: Int) {
         let clock = ThreadCPUClock.current()
         let start = Start(
@@ -1012,19 +1129,47 @@ final class RuleProgress {
         queue.sync { self.start = start }
     }
 
+    /// Must be called on the thread that applies the rule. Time spent building the project index is not
+    /// counted against the current rule. Instead, building it is reported if it takes more than
+    /// `projectIndexTimeLimit` seconds of wall-clock time.
+    func setIndexing(_ isIndexing: Bool) {
+        let uptimeNanoseconds = DispatchTime.now().uptimeNanoseconds
+        queue.sync {
+            guard var start, isIndexing != (start.indexing != nil) else {
+                return
+            }
+            let cpuTime = start.clock?.time()
+            if let indexing = start.indexing {
+                start.excludedNanoseconds += uptimeNanoseconds - indexing.uptimeNanoseconds
+                start.excludedCPUTime += indexing.cpuTime.flatMap { startCPUTime in cpuTime.map { $0 - startCPUTime } } ?? 0
+                start.indexing = nil
+            } else {
+                start.indexing = (uptimeNanoseconds, cpuTime)
+            }
+            self.start = start
+        }
+    }
+
+    /// How the rules have exceeded `timeout`, or nil if they are still within it.
     func timeout(after timeout: TimeInterval) -> Timeout? {
         let wallClockLimit = timeout * Self.wallClockLimitFactor
+        // Read the clocks while holding the queue, so the worker can't start another rule or
+        // start building the project index in between, which would be charged to this rule.
         return queue.sync {
             guard let start else {
                 return Self.seconds(since: createdUptimeNanoseconds) > wallClockLimit
                     ? .notStarted(limit: wallClockLimit) : nil
             }
-            let wallTime = Self.seconds(since: start.uptimeNanoseconds)
+            if let indexing = start.indexing {
+                return Self.seconds(since: indexing.uptimeNanoseconds) > projectIndexTimeLimit
+                    ? .projectIndex(limit: projectIndexTimeLimit) : nil
+            }
+            let wallTime = Self.seconds(since: start.uptimeNanoseconds + start.excludedNanoseconds)
             if wallTime > wallClockLimit {
                 return .rule(index: start.index)
             }
             let cpuTime = start.cpuTime.flatMap { startCPUTime in
-                start.clock?.time().map { $0 - startCPUTime }
+                start.clock?.time().map { $0 - startCPUTime - start.excludedCPUTime }
             }
             return (cpuTime ?? wallTime) > timeout ? .rule(index: start.index) : nil
         }
@@ -1035,7 +1180,7 @@ final class RuleProgress {
     }
 }
 
-/// Reads the CPU time consumed by a specific thread from any thread.
+/// Reads the CPU time consumed by a specific thread. The clock may be read from any thread.
 private struct ThreadCPUClock {
     #if canImport(Darwin)
         private let thread: thread_act_t
@@ -1043,6 +1188,7 @@ private struct ThreadCPUClock {
         private let clockID: clockid_t
     #endif
 
+    /// A clock for the calling thread, or nil if per-thread CPU time is unavailable on this platform.
     static func current() -> ThreadCPUClock? {
         #if canImport(Darwin)
             return ThreadCPUClock(thread: pthread_mach_thread_np(pthread_self()))
@@ -1057,6 +1203,7 @@ private struct ThreadCPUClock {
         #endif
     }
 
+    /// CPU time in seconds used by the thread so far, or nil if it cannot be read.
     func time() -> TimeInterval? {
         #if canImport(Darwin)
             var info = thread_basic_info()

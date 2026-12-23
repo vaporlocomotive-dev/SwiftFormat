@@ -52,7 +52,7 @@ final class SinglePropertyPerLineTests: XCTestCase {
         @objc var f = true
         @objc var g: Bool
         """
-        testFormatting(for: input, output, rule: .singlePropertyPerLine, exclude: [.propertyTypes])
+        testFormatting(for: input, output, rule: .singlePropertyPerLine)
     }
 
     func testSeparatePrivateStaticDeclarations() {
@@ -132,11 +132,11 @@ final class SinglePropertyPerLineTests: XCTestCase {
 
     func testPreserveMultipleAttributes() {
         let input = """
-        @available(iOS 13.0, *) @objc private var a = 1, b = 2
+        @available(iOS 13, *) @objc private var a = 1, b = 2
         """
         let output = """
-        @available(iOS 13.0, *) @objc private var a = 1
-        @available(iOS 13.0, *) @objc private var b = 2
+        @available(iOS 13, *) @objc private var a = 1
+        @available(iOS 13, *) @objc private var b = 2
         """
         testFormatting(for: input, output, rule: .singlePropertyPerLine)
     }
@@ -774,7 +774,7 @@ final class SinglePropertyPerLineTests: XCTestCase {
             break
         }
         """
-        testFormatting(for: input, rule: .singlePropertyPerLine, exclude: [.hoistPatternLet, .wrapSwitchCases])
+        testFormatting(for: input, rule: .singlePropertyPerLine, exclude: [.hoistPatternLet])
     }
 
     func testSwitchCaseWithMixedPatterns() {
@@ -794,7 +794,7 @@ final class SinglePropertyPerLineTests: XCTestCase {
             break
         }
         """
-        testFormatting(for: input, rule: .singlePropertyPerLine, exclude: [.hoistPatternLet])
+        testFormatting(for: input, rule: .singlePropertyPerLine)
     }
 
     func testEnumWithProtocolConformanceListFollowingProperty() {
@@ -942,6 +942,63 @@ final class SinglePropertyPerLineTests: XCTestCase {
         let (a, b): ((Int, Int))
         """
         testFormatting(for: input, rule: .singlePropertyPerLine, exclude: [.redundantParens])
+    }
+
+    func testPreserveTupleDestructuringThatSwapsValues() {
+        let input = """
+        func swapped(_ a: Int, _ b: Int) -> (Int, Int) {
+            let (a, b) = (b, a)
+            return (a, b)
+        }
+        """
+        testFormatting(for: input, rule: .singlePropertyPerLine)
+    }
+
+    func testPreserveTupleDestructuringWithValueReferencingEarlierName() {
+        let input = """
+        func ordered(_ start: Int, _ end: Int) -> (Int, Int) {
+            let (start, end) = (min(start, end), max(start, end))
+            return (start, end)
+        }
+        """
+        testFormatting(for: input, rule: .singlePropertyPerLine)
+    }
+
+    func testTupleDestructuringWithMemberNamedLikeOtherProperty() {
+        let input = """
+        func rotated(_ size: CGSize) {
+            let (width, height) = (size.height, size.width)
+        }
+        """
+        let output = """
+        func rotated(_ size: CGSize) {
+            let width = size.height
+            let height = size.width
+        }
+        """
+        testFormatting(for: input, output, rule: .singlePropertyPerLine)
+    }
+
+    func testTupleDestructuringWithArgumentLabelNamedLikeOtherProperty() {
+        let input = """
+        let (x, y) = (0, offset(x: 3))
+        """
+        let output = """
+        let x = 0
+        let y = offset(x: 3)
+        """
+        testFormatting(for: input, output, rule: .singlePropertyPerLine)
+    }
+
+    func testTupleDestructuringWithValueReferencingLaterName() {
+        let input = """
+        let (x, b) = (b, 1)
+        """
+        let output = """
+        let x = b
+        let b = 1
+        """
+        testFormatting(for: input, output, rule: .singlePropertyPerLine)
     }
 
     func testPreserveTupleDestructuringWithMethodCall() {

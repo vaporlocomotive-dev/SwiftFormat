@@ -179,7 +179,7 @@ final class NoForceTryInTestsTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, output, rule: .noForceTryInTests, exclude: [.noGuardInTests])
+        testFormatting(for: input, output, rule: .noForceTryInTests)
     }
 
     func testCaseIsNotUpdated_for_try_exclamationMark_in_closure_inside_if_statement() {
@@ -203,6 +203,23 @@ final class NoForceTryInTestsTests: XCTestCase {
 
         @Test func something() {
             func nestedFunction() {
+                if condition {
+                    try! somethingThatThrows()
+                }
+            }
+        }
+        """
+        testFormatting(for: input, rule: .noForceTryInTests)
+    }
+
+    func testCaseIsNotUpdated_for_try_exclamationMark_in_defer() {
+        let input = """
+        import Testing
+
+        @Test func something() throws {
+            try setUp()
+            defer { try! tearDown() }
+            defer {
                 if condition {
                     try! somethingThatThrows()
                 }

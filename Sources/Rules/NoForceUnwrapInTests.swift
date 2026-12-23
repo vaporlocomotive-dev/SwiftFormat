@@ -6,7 +6,8 @@ import Foundation
 public extension FormatRule {
     static let noForceUnwrapInTests = FormatRule(
         help: "Use XCTUnwrap or #require in test cases, rather than force unwrapping.",
-        orderAfter: [.urlMacro, .noForceTryInTests, .throwingTests]
+        orderAfter: [.urlMacro, .noForceTryInTests, .throwingTests],
+        options: ["literal-force-unwraps"]
     ) { formatter in
         guard let testFramework = formatter.detectTestingFramework() else {
             return
@@ -61,6 +62,12 @@ public extension FormatRule {
                     continue
                 }
 
+                // Preserve force unwraps like `URL(string: "https://example.com")!`. Since every
+                // argument is a literal, the result is the same each time the test runs.
+                if formatter.isLiteralForceUnwrap(at: forceUnwrapOperator.index) {
+                    continue
+                }
+
                 // Skip if this is an implicitly unwrapped optional type annotation (e.g., let foo: Foo!)
                 // Look for the pattern: (let|var) identifier : Type !
                 if let colonIndex = formatter.lastIndex(of: .delimiter(":"), in: 0 ..< forceUnwrapOperator.index),
@@ -97,10 +104,89 @@ public extension FormatRule {
                     continue
                 }
 
+                // Whether or not the expression needs to be wrapped in `XCTUnwrap` / `#require`
+                var needsUnwrapMethod = true
+
+                // If this expression is the LHS of an assignment operator, changing `foo!.bar = baaz` to `foo?.bar = baaz` is a safe change as-is
+                if let tokenAfterExpression = formatter.index(of: .nonSpaceOrCommentOrLinebreak, after: expressionRange.upperBound),
+                   formatter.tokens[tokenAfterExpression] == .operator("=", .infix)
+                {
+                    needsUnwrapMethod = false
+                }
+
+                // If this expression is followed by ==, changing `foo!.bar == bar` to `foo?.bar == bar` is a safe change as-is,
+                // unless it is the RHS of another operator that requires a non-optional value.
+                if !isOperatorRHS,
+                   let tokenAfterExpression = formatter.index(of: .nonSpaceOrCommentOrLinebreak, after: expressionRange.upperBound),
+                   formatter.tokens[tokenAfterExpression] == .operator("==", .infix)
+                {
+                    needsUnwrapMethod = false
+                }
+
+                // If this expression is within XCTAssertEqual or XCTAssertNil, changing `foo!.bar` to `foo?.bar` is a safe change as-is,
+                // as long as the expression is the whole argument, not part of an operator or `is` expression.
+                // If the argument ends with a cast, `foo! as Bar` becomes `foo as Bar?`.
+                let castType = formatter.parseTypeOfCastEndingArgument(after: expressionRange.upperBound)
+                if !isOperatorRHS,
+                   let containingParenScope = formatter.startOfScope(at: expressionRange.lowerBound),
+                   formatter.tokens[containingParenScope] == .startOfScope("("),
+                   let functionNameIndex = formatter.index(of: .nonSpaceOrCommentOrLinebreak, before: containingParenScope),
+                   formatter.tokens[functionNameIndex].isIdentifier,
+                   let tokenAfterExpression = formatter.index(of: .nonSpaceOrCommentOrLinebreak, after: expressionRange.upperBound),
+                   castType != nil || [.delimiter(","), .endOfScope(")")].contains(formatter.tokens[tokenAfterExpression])
+                {
+                    let functionName = formatter.tokens[functionNameIndex].string
+                    if functionName == "XCTAssertNil" {
+                        needsUnwrapMethod = false
+                    } else if functionName == "XCTAssertEqual" {
+                        // Ensure this is `XCTAssertEqual(_:_:)`, not `XCTAssertEqual(_:_:accuracy:)` (which doesn't support optionals)
+                        let arguments = formatter.parseFunctionCallArguments(startOfScope: containingParenScope)
+                        if arguments.count == 2 {
+                            needsUnwrapMethod = false
+                        }
+                    }
+                }
+
+                // If this expression is a standalone method call like `foo!.bar()`, then `foo?.bar()` works perfectly well.
+                // Heuristic: If the scope containing this code is a code block, and the previous token is part of a completely
+                // separate expression (or, the start of the function body), then this is a standalone expression.
+                if let startOfScopeContainingExpression = formatter.startOfScope(at: expressionRange.lowerBound),
+                   formatter.tokens[startOfScopeContainingExpression] == .startOfScope("{"),
+                   let tokenBeforeExpression = formatter.index(of: .nonSpaceOrCommentOrLinebreak, before: expressionRange.lowerBound),
+                   !formatter.tokens[tokenBeforeExpression].isOperator
+                {
+                    if tokenBeforeExpression == functionDecl.bodyRange?.lowerBound {
+                        needsUnwrapMethod = false
+                    }
+
+                    if let previousExpressionRange = formatter.parseExpressionRange(endingAt: tokenBeforeExpression),
+                       !previousExpressionRange.overlaps(expressionRange.range)
+                    {
+                        needsUnwrapMethod = false
+                    }
+                }
+
+                // Removing the `!` from an implicit member like `.init(rawValue: "foo")!` doesn't compile,
+                // since the member is resolved against the non-optional type from the context.
+                if !needsUnwrapMethod, formatter.tokens[expressionRange.lowerBound] == .operator(".", .prefix) {
+                    continue
+                }
+
+                // Don't move an async call into the unwrap method, like `try XCTUnwrap(await foo?.bar())`,
+                // which doesn't compile.
+                if needsUnwrapMethod, formatter.unwrapWouldContainAsyncCall(in: expressionRange.range, for: testFramework) {
+                    continue
+                }
+
+                if !needsUnwrapMethod, let castType, !castType.isOptionalType {
+                    formatter.insert(.operator("?", .postfix), at: castType.range.upperBound + 1)
+                }
+
                 // Convert all eligible ! operators in this expression to ? operators
                 convertForceUnwrapsInExpression: for i in expressionRange.range.reversed() {
                     guard formatter.tokens[i] == .operator("!", .postfix),
-                          formatter.tryKeywordSupported(at: i, in: functionDecl)
+                          formatter.tryKeywordSupported(at: i, in: functionDecl),
+                          !formatter.isLiteralForceUnwrap(at: i)
                     else { continue }
 
                     // Check if this force unwrap is in a function call or subscript call subexpression within this expression.
@@ -157,66 +243,6 @@ public extension FormatRule {
                         formatter.removeToken(at: i)
                     } else {
                         formatter.replaceToken(at: i, with: .operator("?", .postfix))
-                    }
-                }
-
-                // Whether or not the expression needs to be wrapped in `XCTUnwrap` / `#require`
-                var needsUnwrapMethod = true
-
-                // If this expression is the LHS of an assignment operator, changing `foo!.bar = baaz` to `foo?.bar = baaz` is a safe change as-is
-                if let tokenAfterExpression = formatter.index(of: .nonSpaceOrCommentOrLinebreak, after: expressionRange.upperBound),
-                   formatter.tokens[tokenAfterExpression] == .operator("=", .infix)
-                {
-                    needsUnwrapMethod = false
-                }
-
-                // If this expression is followed by ==, changing `foo!.bar == bar` to `foo?.bar == bar` is a safe change as-is,
-                // unless it is the RHS of another operator that requires a non-optional value.
-                if !isOperatorRHS,
-                   let tokenAfterExpression = formatter.index(of: .nonSpaceOrCommentOrLinebreak, after: expressionRange.upperBound),
-                   formatter.tokens[tokenAfterExpression] == .operator("==", .infix)
-                {
-                    needsUnwrapMethod = false
-                }
-
-                // If this expression is within XCTAssertEqual or XCTAssertNil, changing `foo!.bar` to `foo?.bar` is a safe change as-is,
-                // as long as this isn't a subexpression within a parent operator expression.
-                if !isOperatorRHS,
-                   let containingParenScope = formatter.startOfScope(at: expressionRange.lowerBound),
-                   formatter.tokens[containingParenScope] == .startOfScope("("),
-                   let functionNameIndex = formatter.index(of: .nonSpaceOrCommentOrLinebreak, before: containingParenScope),
-                   formatter.tokens[functionNameIndex].isIdentifier,
-                   let tokenAfterExpression = formatter.index(of: .nonSpaceOrCommentOrLinebreak, after: expressionRange.upperBound),
-                   !formatter.tokens[tokenAfterExpression].isOperator
-                {
-                    let functionName = formatter.tokens[functionNameIndex].string
-                    if functionName == "XCTAssertNil" {
-                        needsUnwrapMethod = false
-                    } else if functionName == "XCTAssertEqual" {
-                        // Ensure this is `XCTAssertEqual(_:_:)`, not `XCTAssertEqual(_:_:accuracy:)` (which doesn't support optionals)
-                        let arguments = formatter.parseFunctionCallArguments(startOfScope: containingParenScope)
-                        if arguments.count == 2 {
-                            needsUnwrapMethod = false
-                        }
-                    }
-                }
-
-                // If this expression is a standalone method call like `foo!.bar()`, then `foo?.bar()` works perfectly well.
-                // Heuristic: If the scope containing this code is a code block, and the previous token is part of a completely
-                // separate expression (or, the start of the function body), then this is a standalone expression.
-                if let startOfScopeContainingExpression = formatter.startOfScope(at: expressionRange.lowerBound),
-                   formatter.tokens[startOfScopeContainingExpression] == .startOfScope("{"),
-                   let tokenBeforeExpression = formatter.index(of: .nonSpaceOrCommentOrLinebreak, before: expressionRange.lowerBound),
-                   !formatter.tokens[tokenBeforeExpression].isOperator
-                {
-                    if tokenBeforeExpression == functionDecl.bodyRange?.lowerBound {
-                        needsUnwrapMethod = false
-                    }
-
-                    if let previousExpressionRange = formatter.parseExpressionRange(endingAt: tokenBeforeExpression),
-                       !previousExpressionRange.overlaps(expressionRange.range)
-                    {
-                        needsUnwrapMethod = false
                     }
                 }
 
@@ -285,6 +311,7 @@ public extension FormatRule {
         -         let value = foo.bar!.value
         +     func testMyFeature() throws {
         +         let value = try XCTUnwrap(foo.bar?.value)
+                  let url = URL(string: "https://example.com")!
               }
           }
         ```
@@ -293,6 +320,60 @@ public extension FormatRule {
 }
 
 extension Formatter {
+    /// Whether the force unwrap at the given index unwraps a call to one of the `--literal-force-unwraps`
+    /// functions or types where every argument is a literal, like `URL(string: "https://example.com")!`.
+    func isLiteralForceUnwrap(at forceUnwrapIndex: Int) -> Bool {
+        guard let endOfCall = index(of: .nonSpaceOrCommentOrLinebreak, before: forceUnwrapIndex),
+              tokens[endOfCall] == .endOfScope(")"),
+              let startOfCall = startOfScope(at: endOfCall),
+              let nameIndex = index(of: .nonSpaceOrComment, before: startOfCall),
+              tokens[nameIndex].isIdentifier
+        else { return false }
+
+        // Include any qualifying names, like `Unicode.Scalar`
+        var name = tokens[nameIndex].string
+        var startOfName = nameIndex
+        while let dotIndex = index(of: .nonSpaceOrCommentOrLinebreak, before: startOfName),
+              tokens[dotIndex] == .operator(".", .infix),
+              let qualifierIndex = index(of: .nonSpaceOrCommentOrLinebreak, before: dotIndex),
+              tokens[qualifierIndex].isIdentifier
+        {
+            name = tokens[qualifierIndex].string + "." + name
+            startOfName = qualifierIndex
+        }
+
+        // A member of some other value, like `foo().URL(string: "...")`, is a different function
+        if let previousIndex = index(of: .nonSpaceOrCommentOrLinebreak, before: startOfName),
+           [.operator(".", .infix), .operator(".", .prefix)].contains(tokens[previousIndex])
+        {
+            return false
+        }
+
+        guard options.literalForceUnwraps.contains(name) else { return false }
+
+        let arguments = parseFunctionCallArguments(startOfScope: startOfCall)
+        return !arguments.isEmpty && arguments.allSatisfy { isLiteral(in: $0.valueRange) }
+    }
+
+    /// Whether the given range is a single number, boolean or string literal without interpolation
+    func isLiteral(in range: ClosedRange<Int>) -> Bool {
+        let first = tokens[range.lowerBound]
+        if first.isNumber || first == .identifier("true") || first == .identifier("false") {
+            return range.count == 1
+        }
+        if first == .operator("-", .prefix) {
+            return range.count == 2 && tokens[range.upperBound].isNumber
+        }
+        guard first.isStartOfScope, first.isStringDelimiter,
+              endOfScope(at: range.lowerBound) == range.upperBound
+        else {
+            return false
+        }
+        return tokens[range.lowerBound + 1 ..< range.upperBound].allSatisfy {
+            $0.isStringBody || $0.isSpaceOrLinebreak
+        }
+    }
+
     /// Whether wrapping this expression would avoid nesting #require macros.
     func canInsertRequire(in range: ClosedRange<Int>) -> Bool {
         guard !tokens[range].contains(.keyword("#require")) else { return false }
@@ -306,6 +387,50 @@ extension Formatter {
             index = scope
         }
         return true
+    }
+
+    /// Whether wrapping this expression in `XCTUnwrap(...)` or `#require(...)` would move an async call
+    /// into a context that doesn't support it, like `try XCTUnwrap(await foo?.bar())`.
+    func unwrapWouldContainAsyncCall(in range: ClosedRange<Int>, for testFramework: TestingFramework) -> Bool {
+        // The value of an `async let` is awaited implicitly, so any call in it may be async
+        if let letIndex = index(of: .keyword("let"), before: range.lowerBound),
+           last(.nonSpaceOrCommentOrLinebreak, before: letIndex) == .identifier("async"),
+           parsePropertyDeclaration(atIntroducerIndex: letIndex)?.value?.expressionRange.contains(range.lowerBound) == true
+        {
+            return true
+        }
+
+        // `#require` supports `await`, but the `XCTUnwrap` autoclosure is synchronous
+        guard testFramework == .xcTest else { return false }
+
+        // An `await` inside a closure only covers the closure body
+        return range.contains { i in
+            guard tokens[i] == .keyword("await") else { return false }
+            var index = i
+            while let scope = startOfScope(at: index), range.contains(scope) {
+                if tokens[scope] == .startOfScope("{") {
+                    return false
+                }
+                index = scope
+            }
+            return true
+        }
+    }
+
+    /// If the expression is followed by an `as` cast that ends the function call argument, like `foo! as Bar,`,
+    /// returns the type in that cast. Excludes types that need parens before they can be made optional.
+    func parseTypeOfCastEndingArgument(after endOfExpression: Int) -> TypeName? {
+        guard let asIndex = index(of: .nonSpaceOrCommentOrLinebreak, after: endOfExpression),
+              tokens[asIndex] == .keyword("as"),
+              let typeIndex = index(of: .nonSpaceOrCommentOrLinebreak, after: asIndex),
+              let type = parseType(at: typeIndex),
+              !type.isClosure,
+              !type.tokens.contains(where: { ["&", "any", "some"].contains($0.string) }),
+              let tokenAfterType = index(of: .nonSpaceOrCommentOrLinebreak, after: type.range.upperBound),
+              [.delimiter(","), .endOfScope(")")].contains(tokens[tokenAfterType])
+        else { return nil }
+
+        return type
     }
 
     /// Parses the expression range containing the given force unwrap index

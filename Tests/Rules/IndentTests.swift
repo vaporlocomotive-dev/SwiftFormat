@@ -394,7 +394,7 @@ final class IndentTests: XCTestCase {
             bar
         })
         """
-        testFormatting(for: input, output, rule: .indent, exclude: [.redundantParens])
+        testFormatting(for: input, output, rule: .indent)
     }
 
     func testUnindentClosingParenAroundBraces() {
@@ -617,7 +617,7 @@ final class IndentTests: XCTestCase {
             }
         """
         let options = FormatOptions(allmanBraces: true)
-        testFormatting(for: input, rule: .indent, options: options, exclude: [.propertyTypes])
+        testFormatting(for: input, rule: .indent, options: options)
     }
 
     func testIndentAllmanTrailingClosureArguments2() {
@@ -675,8 +675,7 @@ final class IndentTests: XCTestCase {
             return viewController
         }
         """
-        testFormatting(for: input, rule: .indent,
-                       exclude: [.braces, .wrapMultilineStatementBraces, .redundantVariable, .wrapArguments])
+        testFormatting(for: input, rule: .indent, exclude: [.wrapMultilineStatementBraces, .redundantVariable, .wrapArguments])
     }
 
     func testIndentLineAfterIndentedInlineClosure() {
@@ -980,7 +979,7 @@ final class IndentTests: XCTestCase {
             break
         }
         """
-        testFormatting(for: input, output, rule: .indent, exclude: [.blankLineAfterSwitchCase])
+        testFormatting(for: input, output, rule: .indent)
     }
 
     func testIndentMultilineSwitchCaseCommentsCorrectly() {
@@ -1444,8 +1443,7 @@ final class IndentTests: XCTestCase {
             print(bar)
         }
         """
-        testFormatting(for: input, rule: .indent,
-                       exclude: [.wrapMultilineStatementBraces])
+        testFormatting(for: input, rule: .indent)
     }
 
     func testWrappedFunctionDeclarationNameLikeXcode() {
@@ -1456,8 +1454,7 @@ final class IndentTests: XCTestCase {
         }
         """
         let options = FormatOptions(xcodeIndentation: true)
-        testFormatting(for: input, rule: .indent, options: options,
-                       exclude: [.wrapMultilineStatementBraces])
+        testFormatting(for: input, rule: .indent, options: options)
     }
 
     func testWrappedFunctionDeclarationNameWithBraceOnFollowingLine() {
@@ -1497,8 +1494,7 @@ final class IndentTests: XCTestCase {
             print(bar)
         }
         """
-        testFormatting(for: input, rule: .indent,
-                       exclude: [.wrapMultilineStatementBraces])
+        testFormatting(for: input, rule: .indent)
     }
 
     func testIndentSwitchCaseDo() {
@@ -1509,7 +1505,7 @@ final class IndentTests: XCTestCase {
             }
         }
         """
-        testFormatting(for: input, rule: .indent)
+        testFormatting(for: input, rule: .indent, exclude: [.wrapMultilineBodies])
     }
 
     // indentCase = true
@@ -1760,7 +1756,7 @@ final class IndentTests: XCTestCase {
         }
         """
         let options = FormatOptions(indentCase: true)
-        testFormatting(for: input, rule: .indent, options: options)
+        testFormatting(for: input, rule: .indent, options: options, exclude: [.wrapMultilineBodies])
     }
 
     // indent wrapped lines
@@ -1915,7 +1911,7 @@ final class IndentTests: XCTestCase {
                 baz
             })
         """
-        testFormatting(for: input, output, rule: .indent, exclude: [.redundantParens])
+        testFormatting(for: input, output, rule: .indent)
     }
 
     func testNoDoubleIndentWhenScopesSeparatedByWrap() {
@@ -1933,8 +1929,7 @@ final class IndentTests: XCTestCase {
             }
         )
         """
-        testFormatting(for: input, output, rule: .indent,
-                       exclude: [.wrapArguments, .redundantParens])
+        testFormatting(for: input, output, rule: .indent)
     }
 
     func testNoPermanentReductionInScopeAfterWrap() {
@@ -1950,7 +1945,14 @@ final class IndentTests: XCTestCase {
             let baz = 5
         }
         """
-        testFormatting(for: input, output, rule: .indent)
+        let output2 = """
+        {
+            foo
+                as Bar
+            let baz = 5
+        }
+        """
+        testFormatting(for: input, [output, output2], rules: [.indent])
     }
 
     func testWrappedLineBeforeOperator() {
@@ -2109,8 +2111,7 @@ final class IndentTests: XCTestCase {
                   let bar = bar else { break }
         }
         """
-        testFormatting(for: input, rule: .indent,
-                       exclude: [.wrapMultilineStatementBraces, .wrapConditionalBodies])
+        testFormatting(for: input, rule: .indent, exclude: [.wrapConditionalBodies])
     }
 
     func testConsecutiveWraps() {
@@ -2452,8 +2453,7 @@ final class IndentTests: XCTestCase {
         }
         """
         let options = FormatOptions(xcodeIndentation: true)
-        testFormatting(for: input, rule: .indent, options: options,
-                       exclude: [.blankLinesBetweenScopes])
+        testFormatting(for: input, rule: .indent, options: options)
     }
 
     func testChainedFunctionIndents() {
@@ -2719,8 +2719,13 @@ final class IndentTests: XCTestCase {
         foobar(baz: { a &&
                 b })
         """
-        testFormatting(for: input, output, rule: .indent,
-                       exclude: [.trailingClosures, .braces])
+        let output2 = """
+        foobar(baz: {
+            a &&
+                b
+        })
+        """
+        testFormatting(for: input, [output, output2], rules: [.indent])
     }
 
     func testIndentWrappedFunctionWithClosureArgument() {
@@ -2928,8 +2933,7 @@ final class IndentTests: XCTestCase {
         }
         """
         let options = FormatOptions(wrapArguments: .disabled, closingParenPosition: .sameLine)
-        testFormatting(for: input, rule: .indent, options: options,
-                       exclude: [.braces, .wrapConditionalBodies, .blankLinesAfterGuardStatements])
+        testFormatting(for: input, rule: .indent, options: options, exclude: [.wrapConditionalBodies, .blankLinesAfterGuardStatements])
     }
 
     func testSingleIndentTrailingClosureBodyOfShortMethod() {
@@ -3156,7 +3160,7 @@ final class IndentTests: XCTestCase {
         .bar
         .baz
         """
-        testFormatting(for: input, rule: .indent, exclude: [.propertyTypes])
+        testFormatting(for: input, rule: .indent)
     }
 
     func testIndentChainedPropertiesAfterFunctionCallWithXcodeIndentation() {
@@ -3168,7 +3172,7 @@ final class IndentTests: XCTestCase {
         .baz
         """
         let options = FormatOptions(xcodeIndentation: true)
-        testFormatting(for: input, rule: .indent, options: options, exclude: [.propertyTypes])
+        testFormatting(for: input, rule: .indent, options: options)
     }
 
     func testIndentChainedPropertiesAfterFunctionCall2() {
@@ -3179,8 +3183,7 @@ final class IndentTests: XCTestCase {
         .bar
         .baz
         """
-        testFormatting(for: input, rule: .indent,
-                       exclude: [.trailingClosures, .propertyTypes])
+        testFormatting(for: input, rule: .indent, exclude: [.trailingClosures])
     }
 
     func testIndentChainedPropertiesAfterFunctionCallWithXcodeIndentation2() {
@@ -3192,8 +3195,7 @@ final class IndentTests: XCTestCase {
         .baz
         """
         let options = FormatOptions(xcodeIndentation: true)
-        testFormatting(for: input, rule: .indent, options: options,
-                       exclude: [.trailingClosures, .propertyTypes])
+        testFormatting(for: input, rule: .indent, options: options, exclude: [.trailingClosures])
     }
 
     func testIndentChainedMethodsAfterTrailingClosure() {
@@ -3420,7 +3422,7 @@ final class IndentTests: XCTestCase {
         """
         let options = FormatOptions(xcodeIndentation: true)
         testFormatting(for: input, output, rule: .indent,
-                       options: options, exclude: [.wrapConditionalBodies, .blankLinesAfterGuardStatements, .preferContains])
+                       options: options, exclude: [.wrapConditionalBodies, .preferContains])
     }
 
     func testLargeArrayOfMultilineInitializersDoesNotTimeOut() {
@@ -3760,6 +3762,31 @@ final class IndentTests: XCTestCase {
                        exclude: [.wrapConditionalBodies])
     }
 
+    func testClosureOnLaterLineOfConditionUsesStandardIndentation() {
+        let input = """
+        if
+            values
+                .filter({
+                        $0.isMatch
+                })
+                .isEmpty,
+            otherCondition
+        {}
+        """
+        let output = """
+        if
+            values
+                .filter({
+                    $0.isMatch
+                })
+                .isEmpty,
+            otherCondition
+        {}
+        """
+        testFormatting(for: input, output, rule: .indent,
+                       exclude: [.preferContains])
+    }
+
     func testClosureAtStartOfMultilineIfAndWhileConditions() {
         let input = """
         if let match = values.first(where: {
@@ -3795,8 +3822,7 @@ final class IndentTests: XCTestCase {
             use(match)
         }
         """
-        testFormatting(for: input, output, rule: .indent,
-                       exclude: [.braces, .wrapMultilineStatementBraces])
+        testFormatting(for: input, output, rule: .indent)
     }
 
     func testIndentMethodChainsInMultilineConditions() {
@@ -3842,8 +3868,7 @@ final class IndentTests: XCTestCase {
             else { return }
         }
         """
-        testFormatting(for: input, output, rule: .indent,
-                       exclude: [.wrapMultilineStatementBraces, .wrapConditionalBodies])
+        testFormatting(for: input, output, rule: .indent, exclude: [.wrapConditionalBodies])
         let xcodeOutput = """
         func someMethod() {
             if let bar = foo.removingPercentEncoding,
@@ -3866,8 +3891,7 @@ final class IndentTests: XCTestCase {
         }
         """
         let options = FormatOptions(xcodeIndentation: true)
-        testFormatting(for: input, xcodeOutput, rule: .indent, options: options,
-                       exclude: [.wrapMultilineStatementBraces, .wrapConditionalBodies])
+        testFormatting(for: input, xcodeOutput, rule: .indent, options: options, exclude: [.wrapConditionalBodies])
     }
 
     func testIndentConditionAfterMethodChainInWrappedGuard() {
@@ -4146,7 +4170,7 @@ final class IndentTests: XCTestCase {
                 { print("foo") }
         }
         """
-        testFormatting(for: input, rule: .indent, exclude: [.braces])
+        testFormatting(for: input, rule: .indent)
     }
 
     func testWrappedMultilineClosureOnNewLine() {
@@ -4302,6 +4326,57 @@ final class IndentTests: XCTestCase {
          */
         """
         testFormatting(for: input, output, rule: .indent)
+    }
+
+    func testBlockCommentListWithTabsAfterMarginSpace() {
+        let input = """
+        func plan() {
+        \t/*
+        \t Steps:
+        \t \t- First
+        \t \t\t- Detail
+        \t \t- Second
+        \t */
+        }
+        """
+        let options = FormatOptions(indent: "\t", tabWidth: 4)
+        testFormatting(for: input, rule: .indent, options: options)
+    }
+
+    func testBlockCommentListWithTabStops() {
+        let input = """
+        func plan() {
+        \t/*
+        \t Steps:
+        \t\t- First
+        \t\t\t- Detail
+        \t\t- Second
+        \t */
+        }
+        """
+        let options = FormatOptions(indent: "\t", tabWidth: 4)
+        testFormatting(for: input, rule: .indent, options: options)
+    }
+
+    func testBlockCommentListWithUniformTabIndent() {
+        let input = """
+        func plan() {
+        \t/*
+        \t\tSteps:
+        \t\t\t- First
+        \t\t*/
+        }
+        """
+        let output = """
+        func plan() {
+        \t/*
+        \t Steps:
+        \t \t- First
+        \t */
+        }
+        """
+        let options = FormatOptions(indent: "\t", tabWidth: 4)
+        testFormatting(for: input, output, rule: .indent, options: options)
     }
 
     func testNestedCommentIndenting() {
@@ -4561,7 +4636,7 @@ final class IndentTests: XCTestCase {
             \"\""
         }
         """
-        testFormatting(for: input, rule: .indent, exclude: [.wrapArguments])
+        testFormatting(for: input, rule: .indent)
     }
 
     // indentStrings = true
@@ -5786,6 +5861,36 @@ final class IndentTests: XCTestCase {
         testFormatting(for: input, rule: .indent, options: options)
     }
 
+    func testReturnBeforeEndifNoIndenting() {
+        let input = """
+        func foo() {
+            #if DEBUG
+            bar()
+            return
+            #endif
+
+            let baz = quux()
+            print(baz)
+        }
+        """
+        let options = FormatOptions(ifdefIndent: .noIndent)
+        testFormatting(for: input, rule: .indent, options: options)
+    }
+
+    func testReturnBeforeEndifFollowedByExpressionNoIndenting() {
+        let input = """
+        func foo() {
+            #if DEBUG
+            bar()
+            return
+            #endif
+            baz()
+        }
+        """
+        let options = FormatOptions(ifdefIndent: .noIndent)
+        testFormatting(for: input, rule: .indent, options: options)
+    }
+
     func testIfDefPostfixMemberSyntaxNoIndenting3() {
         let input = """
         func foo() {
@@ -6731,7 +6836,7 @@ final class IndentTests: XCTestCase {
         #endif
         """
         let options = FormatOptions(ifdefIndent: .noIndent)
-        testFormatting(for: input, output, rule: .indent, options: options, exclude: [.unusedArguments])
+        testFormatting(for: input, output, rule: .indent, options: options)
     }
 
     func testNoIndentIfdefPreservesCorrectEndifLevel() {
@@ -6757,7 +6862,7 @@ final class IndentTests: XCTestCase {
         #endif
         """
         let options = FormatOptions(ifdefIndent: .noIndent)
-        testFormatting(for: input, rule: .indent, options: options, exclude: [.unusedArguments])
+        testFormatting(for: input, rule: .indent, options: options)
     }
 
     func testNoIndentIfdefWithNestedTypealiasAndFunctions() {
@@ -7416,6 +7521,25 @@ final class IndentTests: XCTestCase {
         testFormatting(for: input, rule: .indent, options: options)
     }
 
+    func testIfDefPostfixMemberSyntaxOutdentingWithComment() {
+        // https://github.com/nicklockwood/SwiftFormat/issues/1632
+        let input = """
+        public struct IfIndentView: View {
+            public var body: some View {
+                Text("Hello")
+            }
+        #if false
+            // Hi
+            .task {
+                print("Some work here.")
+            }
+        #endif
+        }
+        """
+        let options = FormatOptions(ifdefIndent: .outdent)
+        testFormatting(for: input, rule: .indent, options: options)
+    }
+
     // indent expression after return
 
     func testIndentIdentifierAfterReturn() {
@@ -7564,8 +7688,7 @@ final class IndentTests: XCTestCase {
             }
         """
         let options = FormatOptions(fragment: true)
-        testFormatting(for: input, output, rule: .indent, options: options,
-                       exclude: [.blankLinesAtStartOfScope])
+        testFormatting(for: input, output, rule: .indent, options: options)
     }
 
     func testOverTerminatedFragment() {
@@ -8051,7 +8174,7 @@ final class IndentTests: XCTestCase {
         print(foo)
         """
 
-        testFormatting(for: input, output, rule: .indent, exclude: [.wrapMultilineStatementBraces])
+        testFormatting(for: input, output, rule: .indent)
     }
 
     func testIndentIfExpressionAssignmentInsideNoIndentIfdef() {
@@ -8286,7 +8409,7 @@ final class IndentTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, output, rule: .indent, exclude: [.blankLineAfterSwitchCase])
+        testFormatting(for: input, output, rule: .indent)
     }
 
     func testIndentSwitchExpressionAssignmentWithIfdefBlockOutdentMode() {
@@ -8329,7 +8452,7 @@ final class IndentTests: XCTestCase {
         """
 
         let options = FormatOptions(ifdefIndent: .outdent)
-        testFormatting(for: input, output, rule: .indent, options: options, exclude: [.blankLineAfterSwitchCase])
+        testFormatting(for: input, output, rule: .indent, options: options)
     }
 
     func testIndentSwitchExpressionAssignmentWithIfdefOnlyBlock() {
@@ -8369,7 +8492,7 @@ final class IndentTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, output, rule: .indent, exclude: [.blankLineAfterSwitchCase])
+        testFormatting(for: input, output, rule: .indent)
     }
 
     func testIndentIfExpressionWithSingleComment() {
@@ -8403,7 +8526,7 @@ final class IndentTests: XCTestCase {
         print(foo)
         """
 
-        testFormatting(for: input, rule: .indent, exclude: [.wrapMultilineStatementBraces])
+        testFormatting(for: input, rule: .indent)
     }
 
     func testIndentMultilineIfExpression() {
@@ -8424,7 +8547,7 @@ final class IndentTests: XCTestCase {
         print(foo)
         """
 
-        testFormatting(for: input, rule: .indent, exclude: [.braces])
+        testFormatting(for: input, rule: .indent)
     }
 
     func testIndentNestedIfExpressionWithComments() {
@@ -8449,7 +8572,7 @@ final class IndentTests: XCTestCase {
         print(foo)
         """
 
-        testFormatting(for: input, rule: .indent, exclude: [.wrapMultilineStatementBraces])
+        testFormatting(for: input, rule: .indent)
     }
 
     func testIndentIfExpressionWithMultilineComments() {
@@ -8481,7 +8604,7 @@ final class IndentTests: XCTestCase {
         print(bullet)
         """
         let options = FormatOptions()
-        testFormatting(for: input, rule: .indent, options: options, exclude: [.wrapConditionalBodies, .andOperator, .redundantParens])
+        testFormatting(for: input, rule: .indent, options: options, exclude: [.wrapConditionalBodies, .andOperator])
     }
 
     func testWrappedTernaryOperatorIndentsChainedCalls() {
@@ -8517,7 +8640,7 @@ final class IndentTests: XCTestCase {
         """
 
         let options = FormatOptions(indentCase: true)
-        testFormatting(for: input, rule: .indent, options: options, exclude: [.wrap, .wrapMultilineFunctionChains])
+        testFormatting(for: input, rule: .indent, options: options, exclude: [.wrapMultilineFunctionChains])
     }
 
     func testGuardElseIndentAfterParenthesizedExpression() {

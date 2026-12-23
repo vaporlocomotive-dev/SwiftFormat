@@ -176,7 +176,7 @@ final class WrapTests: XCTestCase {
         }
         """
         let options = FormatOptions(maxWidth: 20)
-        testFormatting(for: input, [output, output2], rules: [.wrap], options: options, exclude: [.wrapMultilineStatementBraces])
+        testFormatting(for: input, [output, output2], rules: [.wrap], options: options)
     }
 
     func testWrapClosure() {
@@ -520,7 +520,7 @@ final class WrapTests: XCTestCase {
         }
         """
         let options = FormatOptions(xcodeIndentation: true, maxWidth: 25)
-        testFormatting(for: input, [output, output2], rules: [.wrap], options: options, exclude: [.wrapMultilineStatementBraces])
+        testFormatting(for: input, [output, output2], rules: [.wrap], options: options)
     }
 
     func testWrapFunctionIfReturnTypeExceedsMaxWidth2() {
@@ -558,7 +558,7 @@ final class WrapTests: XCTestCase {
         }
         """
         let options = FormatOptions(xcodeIndentation: true, maxWidth: 35)
-        testFormatting(for: input, [output, output2], rules: [.wrap], options: options, exclude: [.wrapMultilineStatementBraces])
+        testFormatting(for: input, [output, output2], rules: [.wrap], options: options)
     }
 
     func testWrapFunctionIfReturnTypeExceedsMaxWidth2WithXcodeIndentation2() {
@@ -580,7 +580,7 @@ final class WrapTests: XCTestCase {
         }
         """
         let options = FormatOptions(xcodeIndentation: true, maxWidth: 35)
-        testFormatting(for: input, [output, output2], rules: [.wrap], options: options, exclude: [.wrapMultilineStatementBraces])
+        testFormatting(for: input, [output, output2], rules: [.wrap], options: options)
     }
 
     func testWrapFunctionIfReturnTypeExceedsMaxWidth3() {
@@ -618,7 +618,7 @@ final class WrapTests: XCTestCase {
         }
         """
         let options = FormatOptions(xcodeIndentation: true, maxWidth: 35)
-        testFormatting(for: input, [output, output2], rules: [.wrap], options: options, exclude: [.wrapMultilineStatementBraces])
+        testFormatting(for: input, [output, output2], rules: [.wrap], options: options)
     }
 
     func testWrapFunctionIfReturnTypeExceedsMaxWidth4() {
@@ -656,7 +656,7 @@ final class WrapTests: XCTestCase {
         }
         """
         let options = FormatOptions(xcodeIndentation: true, maxWidth: 35)
-        testFormatting(for: input, [output, output2], rules: [.wrap], options: options, exclude: [.wrapMultilineStatementBraces])
+        testFormatting(for: input, [output, output2], rules: [.wrap], options: options)
     }
 
     func testWrapChainedFunctionAfterSubscriptCollection() {
@@ -839,8 +839,7 @@ final class WrapTests: XCTestCase {
         }
         """
         let options = FormatOptions(wrapParameters: .preserve, maxWidth: 80)
-        testFormatting(for: input, output, rule: .wrap, options: options,
-                       exclude: [.indent, .wrapArguments])
+        testFormatting(for: input, output, rule: .wrap, options: options)
     }
 
     func testWrapColorLiteral() {
@@ -1236,5 +1235,124 @@ final class WrapTests: XCTestCase {
         """
         let options = FormatOptions(maxWidth: 40)
         testFormatting(for: input, output, rule: .wrap, options: options)
+    }
+
+    func testNoWrapInsideModifierArguments() {
+        let input = """
+        class Config {
+            nonisolated(unsafe) var sharedConfiguration: Int
+            private(set) var sharedConfigurationName: String
+            fileprivate(set) var sharedConfigurationPath: String
+            package(set) var sharedConfigurationVersion: Int
+            unowned(unsafe) let sharedConfigurationOwner: Owner
+            unowned(safe) let sharedConfigurationParent: Owner
+        }
+        """
+        let options = FormatOptions(maxWidth: 40)
+        testFormatting(for: input, rule: .wrap, options: options)
+    }
+
+    func testWrapAssignmentToMemberAfterEquals() {
+        let input = """
+        final class AppDelegate {
+          func setUpSentry() {
+            SentrySDK.start { options in
+              options.tracesSampleRate = NSNumber(value: Double(Config.sentryTracesSampleRate)!)
+            }
+          }
+        }
+        """
+        let output = """
+        final class AppDelegate {
+          func setUpSentry() {
+            SentrySDK.start { options in
+              options.tracesSampleRate =
+                NSNumber(value: Double(Config.sentryTracesSampleRate)!)
+            }
+          }
+        }
+        """
+        let options = FormatOptions(indent: "  ", maxWidth: 80)
+        testFormatting(for: input, output, rule: .wrap, options: options)
+    }
+
+    func testWrapExpressionWithinAssignedArray() {
+        let input = """
+        material.properties["opacity"] = [(material.properties["opacity"]?.first ?? 1) * (material.properties["opacityTextureFactor"]?.first ?? 1)]
+        """
+        let output = """
+        material.properties["opacity"] = [
+            (material.properties["opacity"]?.first ?? 1) *
+                (material.properties["opacityTextureFactor"]?.first ?? 1),
+        ]
+        """
+        let options = FormatOptions(wrapArguments: .beforeFirst, wrapCollections: .beforeFirst, maxWidth: 96)
+        testFormatting(for: input, [output], rules: [.wrap, .indent, .trailingCommas], options: options)
+    }
+
+    func testWrapExpressionWithinAssignedArrayWithCollectionWrappingDisabled() {
+        let input = """
+        material.properties["opacity"] = [(material.properties["opacity"]?.first ?? 1) * (material.properties["opacityTextureFactor"]?.first ?? 1)]
+        """
+        let output = """
+        material.properties["opacity"] = [(material.properties["opacity"]?.first ?? 1) *
+            (material.properties["opacityTextureFactor"]?.first ?? 1)]
+        """
+        let options = FormatOptions(wrapArguments: .beforeFirst, wrapCollections: .disabled, maxWidth: 96)
+        testFormatting(for: input, [output], rules: [.wrap, .indent], options: options)
+    }
+
+    func testWrapAssignmentToOptionalChainAfterEquals() {
+        let input = """
+        cell.textLabel?.text = localizedTitle(for: item)
+        """
+        let output = """
+        cell.textLabel?.text =
+            localizedTitle(for: item)
+        """
+        let options = FormatOptions(maxWidth: 30)
+        testFormatting(for: input, output, rule: .wrap, options: options)
+    }
+
+    func testWrapAssignmentToMemberBeforeMemberIfValueFits() {
+        let input = """
+        options.sampleRate = NSNumber(value: rate)
+        """
+        let output = """
+        options
+            .sampleRate = NSNumber(value: rate)
+        """
+        let options = FormatOptions(maxWidth: 40)
+        testFormatting(for: input, output, rule: .wrap, options: options)
+    }
+
+    func testWrapAssignedMemberChainBeforeMember() {
+        let input = """
+        options.sampleRate = configuration.sampleRate(for: environment)
+        """
+        let output = """
+        options.sampleRate = configuration
+            .sampleRate(for: environment)
+        """
+        let options = FormatOptions(maxWidth: 50)
+        testFormatting(for: input, output, rule: .wrap, options: options)
+    }
+
+    func testNoWrapAfterEqualsThatExceedsMaxWidth() {
+        let input = """
+        func testAnimatedImage() {
+            defer { imageView.image = nil }
+        }
+        """
+        let output = """
+        func testAnimatedImage() {
+            defer {
+                imageView
+                    .image = nil
+            }
+        }
+        """
+        let options = FormatOptions(maxWidth: 24)
+        testFormatting(for: input, [output], rules: [.wrap, .indent, .braces], options: options)
     }
 }

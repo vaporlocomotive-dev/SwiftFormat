@@ -16,7 +16,7 @@ public extension FormatRule {
         help: "Indent code in accordance with the scope level.",
         orderAfter: [.trailingSpace, .wrap, .wrapArguments],
         options: ["indent", "tab-width", "smart-tabs", "indent-case", "ifdef", "xcode-indentation", "indent-strings", "indent-blank-lines"],
-        sharedOptions: ["allman", "wrap-ternary"]
+        sharedOptions: ["allman", "wrap-ternary", "trim-whitespace"]
     ) { formatter in
         var scopeStack: [Token] = []
         var scopeStartLineIndexes: [Int] = []
@@ -773,6 +773,8 @@ public extension FormatRule {
                 }
                 // Apply indent
                 switch nextToken {
+                case .stringBody("") where formatter.options.truncateBlankLines:
+                    break
                 case .linebreak:
                     if formatter.options.indentBlankLines, !indent.isEmpty {
                         applyIndent(indent, at: i + 1)
@@ -781,7 +783,16 @@ public extension FormatRule {
                      .startOfScope("#if") where formatter.options.ifdefIndent != .indent:
                     break
                 case .startOfScope("/*"), .commentBody, .endOfScope("*/"):
-                    nextNonSpaceIndex = formatter.endOfScope(at: nextNonSpaceIndex) ?? nextNonSpaceIndex
+                    let endIndex = formatter.endOfScope(at: nextNonSpaceIndex) ?? nextNonSpaceIndex
+                    // A tab can span the one-space margin before */. Keep those tab
+                    // stops in lists, but still normalize a uniformly indented block.
+                    if case .commentBody = nextToken, indent.hasSuffix(" "),
+                       formatter.currentIndentForLine(at: nextNonSpaceIndex).hasPrefix(indent.dropLast() + "\t"),
+                       formatter.currentIndentForLine(at: endIndex) == indent
+                    {
+                        break
+                    }
+                    nextNonSpaceIndex = endIndex
                     fallthrough
                 case .startOfScope("//"):
                     nextNonSpaceIndex = formatter.index(of: .nonSpaceOrCommentOrLinebreak,
@@ -894,7 +905,10 @@ public extension FormatRule {
                 {
                     // If this line is completely blank, do nothing
                     //  - This prevents conflicts with the trailingSpace rule
-                    if formatter.nextToken(after: linebreakIndex)?.isLinebreak == true {
+                    let nextToken = formatter.nextToken(after: linebreakIndex)
+                    if nextToken?.isLinebreak == true ||
+                        (formatter.options.truncateBlankLines && nextToken == .stringBody(""))
+                    {
                         continue
                     }
 

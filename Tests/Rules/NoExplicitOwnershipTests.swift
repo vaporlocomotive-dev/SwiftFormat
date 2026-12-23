@@ -45,7 +45,7 @@ final class NoExplicitOwnershipTests: XCTestCase {
         }
         """
 
-        testFormatting(for: input, output, rule: .noExplicitOwnership, exclude: [.unusedArguments])
+        testFormatting(for: input, output, rule: .noExplicitOwnership)
     }
 
     func testRemovesOwnershipKeywordsFromType() {
@@ -191,6 +191,148 @@ final class NoExplicitOwnershipTests: XCTestCase {
         testFormatting(for: input, output, rule: .noExplicitOwnership)
     }
 
+    func testProjectDoesntRemoveOwnershipKeywordsFromSelfParameterOfNoncopyableTypeInAnotherFile() throws {
+        let declarations = """
+        struct Foo: ~Copyable {}
+        struct Bar {}
+        """
+
+        let input = """
+        extension Foo {
+            func isIdentical(to other: borrowing Self) -> Bool { true }
+        }
+
+        extension Bar {
+            func isIdentical(to other: borrowing Self) -> Bool { true }
+        }
+        """
+
+        let output = """
+        extension Foo {
+            func isIdentical(to other: borrowing Self) -> Bool { true }
+        }
+
+        extension Bar {
+            func isIdentical(to other: Self) -> Bool { true }
+        }
+        """
+
+        try testProjectFormatting(for: input, output, declarations: declarations)
+    }
+
+    func testProjectDoesntRemoveOwnershipKeywordsFromNoncopyableTypeInAnotherFile() throws {
+        let declarations = """
+        struct Foo: ~Copyable {}
+        struct Bar {}
+        """
+
+        let input = """
+        extension Foo {
+            consuming func take() -> Foo { self }
+        }
+
+        extension Bar {
+            consuming func take() -> Bar { self }
+        }
+
+        func baz(_ foo: consuming Foo, _ bar: consuming Bar) {}
+        """
+
+        let output = """
+        extension Foo {
+            consuming func take() -> Foo { self }
+        }
+
+        extension Bar {
+            func take() -> Bar { self }
+        }
+
+        func baz(_ foo: consuming Foo, _ bar: Bar) {}
+        """
+
+        try testProjectFormatting(for: input, output, declarations: declarations)
+    }
+
+    func testDoesntRemoveOwnershipKeywordsFromTypeAliasOfNoncopyableType() {
+        let input = """
+        struct Handle<Element>: ~Copyable {}
+
+        struct Box<Element>: ~Copyable {
+            typealias Storage = Handle<Element>
+
+            func store(_ storage: consuming Storage) {}
+        }
+
+        typealias Count = Int
+
+        func count(_ value: consuming Count) {}
+        """
+
+        let output = """
+        struct Handle<Element>: ~Copyable {}
+
+        struct Box<Element>: ~Copyable {
+            typealias Storage = Handle<Element>
+
+            func store(_ storage: consuming Storage) {}
+        }
+
+        typealias Count = Int
+
+        func count(_ value: Count) {}
+        """
+
+        testFormatting(for: input, output, rule: .noExplicitOwnership, exclude: [.unusedArguments])
+    }
+
+    func testDoesntRemoveOwnershipKeywordsFromOptionalOfNoncopyableType() {
+        let input = """
+        func isNil<T: ~Copyable>(_ value: borrowing Optional<T>, _ other: borrowing T?) -> Bool {
+            true
+        }
+
+        func isNil<U>(_ value: borrowing Optional<U>) -> Bool {
+            true
+        }
+        """
+
+        let output = """
+        func isNil<T: ~Copyable>(_ value: borrowing Optional<T>, _ other: borrowing T?) -> Bool {
+            true
+        }
+
+        func isNil<U>(_ value: Optional<U>) -> Bool {
+            true
+        }
+        """
+
+        testFormatting(for: input, output, rule: .noExplicitOwnership,
+                       exclude: [.unusedArguments, .typeSugar])
+    }
+
+    func testProjectDoesntRemoveOwnershipKeywordsFromTypeAliasOfNoncopyableTypeInAnotherFile() throws {
+        let declarations = """
+        struct Handle<Element>: ~Copyable {}
+        struct Plain {}
+        """
+
+        let input = """
+        typealias Storage = Handle<Int>
+        typealias Value = Plain
+
+        func store(_ storage: consuming Storage, _ value: consuming Value) {}
+        """
+
+        let output = """
+        typealias Storage = Handle<Int>
+        typealias Value = Plain
+
+        func store(_ storage: consuming Storage, _ value: Value) {}
+        """
+
+        try testProjectFormatting(for: input, output, declarations: declarations)
+    }
+
     func testDoesntRemoveEnumCasesNamedConsumingOrBorrowing() {
         let input = """
         enum Ownership {
@@ -226,5 +368,30 @@ final class NoExplicitOwnershipTests: XCTestCase {
         """
 
         testFormatting(for: input, rule: .noExplicitOwnership)
+    }
+
+    private func testProjectFormatting(
+        for input: String,
+        _ output: String,
+        declarations: String,
+        file: StaticString = #file,
+        line: UInt = #line
+    ) throws {
+        _ = FormatRules.all
+        let declarationsURL = URL(fileURLWithPath: "/Project/Sources/App/Declarations.swift")
+        let inputURL = URL(fileURLWithPath: "/Project/Sources/App/Input.swift")
+        let projectIndex = ProjectIndex(files: [
+            declarationsURL.path: makeSourceFileIndex(from: declarations, moduleIdentifiers: ["App"]),
+            inputURL.path: makeSourceFileIndex(from: input, moduleIdentifiers: ["App"]),
+        ])
+        let result = try applyRules(
+            [.noExplicitOwnership],
+            to: tokenize(input),
+            with: .default,
+            trackChanges: false,
+            range: nil,
+            context: FormattingContext(currentFileURL: inputURL, projectIndex: projectIndex)
+        )
+        XCTAssertEqual(sourceCode(for: result.tokens), output, file: file, line: line)
     }
 }

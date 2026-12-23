@@ -10,6 +10,31 @@ import XCTest
 @testable import SwiftFormat
 
 final class HoistTryTests: XCTestCase {
+    private func testProjectFormatting(
+        for input: String,
+        _ output: String,
+        declarations: String,
+        file: StaticString = #file,
+        line: UInt = #line
+    ) throws {
+        _ = FormatRules.all
+        let declarationsURL = URL(fileURLWithPath: "/Project/Sources/App/Declarations.swift")
+        let callURL = URL(fileURLWithPath: "/Project/Sources/App/Call.swift")
+        let projectIndex = ProjectIndex(files: [
+            declarationsURL.path: makeSourceFileIndex(from: declarations, moduleIdentifiers: ["App"]),
+            callURL.path: makeSourceFileIndex(from: input, moduleIdentifiers: ["App"]),
+        ])
+        let result = try applyRules(
+            [.hoistTry],
+            to: tokenize(input),
+            with: .default,
+            trackChanges: false,
+            range: nil,
+            context: FormattingContext(currentFileURL: callURL, projectIndex: projectIndex)
+        )
+        XCTAssertEqual(sourceCode(for: result.tokens), output, file: file, line: line)
+    }
+
     func testHoistTryOutOfDeeplyNestedCalls() {
         // More nested scopes than the formatter's maximum number of iterations
         let input = """
@@ -236,7 +261,7 @@ final class HoistTryTests: XCTestCase {
         let output = """
         try array.append(contentsOf: await asyncFunction(param1: param1))
         """
-        testFormatting(for: input, output, rule: .hoistTry, exclude: [.hoistAwait])
+        testFormatting(for: input, output, rule: .hoistTry)
     }
 
     func testNoHoistTryInsideXCTAssert() {
@@ -333,8 +358,7 @@ final class HoistTryTests: XCTestCase {
         let output = """
         return try .enumCase(await service.greet())
         """
-        testFormatting(for: input, output, rule: .hoistTry,
-                       exclude: [.hoistAwait])
+        testFormatting(for: input, output, rule: .hoistTry)
     }
 
     func testHoistDeeplyNestedTrys() {
@@ -384,8 +408,7 @@ final class HoistTryTests: XCTestCase {
         let output = """
         let variable = try String(await asyncFunction())
         """
-        testFormatting(for: input, output, rule: .hoistTry,
-                       exclude: [.hoistAwait])
+        testFormatting(for: input, output, rule: .hoistTry)
     }
 
     func testHoistTryWithAssignment() {
@@ -395,8 +418,7 @@ final class HoistTryTests: XCTestCase {
         let output = """
         let variable = try (await asyncFunction())
         """
-        testFormatting(for: input, output, rule: .hoistTry,
-                       exclude: [.hoistAwait])
+        testFormatting(for: input, output, rule: .hoistTry)
     }
 
     func testHoistTryOnlyOne() {
@@ -537,6 +559,27 @@ final class HoistTryTests: XCTestCase {
         }
         """
         testFormatting(for: input, rule: .hoistTry)
+    }
+
+    func testNoHoistTryOutOfThrowingAutoclosureArgumentDeclaredInAnotherFile() throws {
+        let declarations = """
+        func assertThrows(
+            _ expression: @autoclosure () throws -> some Any,
+            _ errorHandler: (_ error: Error) -> Void
+        ) {
+            do { _ = try expression() } catch { errorHandler(error) }
+        }
+        """
+        let input = """
+        func throwing() throws -> String {
+            throw MyError()
+        }
+
+        func run() {
+            assertThrows(try throwing()) { _ in }
+        }
+        """
+        try testProjectFormatting(for: input, input, declarations: declarations)
     }
 
     func testNoHoistFailToTerminate() {

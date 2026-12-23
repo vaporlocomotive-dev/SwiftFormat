@@ -997,8 +997,7 @@ final class WrapArgumentsTests: XCTestCase {
         ]
         """
         let options = FormatOptions(wrapCollections: .beforeFirst, maxWidth: 100)
-        testFormatting(for: input, [output], rules: [.wrapArguments, .trailingCommas], options: options,
-                       exclude: [.wrap])
+        testFormatting(for: input, [output], rules: [.wrapArguments, .trailingCommas], options: options)
     }
 
     func testWrapDictionaryWithSingleElementIfOverMaxWidth() {
@@ -1020,8 +1019,7 @@ final class WrapArgumentsTests: XCTestCase {
         if let image = #imageLiteral(resourceName: \"abc.png\") {}
         """
         let options = FormatOptions(wrapCollections: .beforeFirst, maxWidth: 30)
-        testFormatting(for: input, rule: .wrapArguments, options: options,
-                       exclude: [.wrap])
+        testFormatting(for: input, rule: .wrapArguments, options: options)
     }
 
     func testNoWrapColorLiteral() {
@@ -1029,8 +1027,7 @@ final class WrapArgumentsTests: XCTestCase {
         if let color = #colorLiteral(red: 0.2392156863, green: 0.6470588235, blue: 0.3647058824, alpha: 1) {}
         """
         let options = FormatOptions(wrapCollections: .beforeFirst, maxWidth: 30)
-        testFormatting(for: input, rule: .wrapArguments, options: options,
-                       exclude: [.wrap])
+        testFormatting(for: input, rule: .wrapArguments, options: options)
     }
 
     func testWrapArgumentsNoIndentBlankLines() {
@@ -1042,8 +1039,7 @@ final class WrapArgumentsTests: XCTestCase {
         ]
         """
         let options = FormatOptions(wrapCollections: .beforeFirst)
-        testFormatting(for: input, rule: .wrapArguments, options: options,
-                       exclude: [.wrap, .blankLinesAtStartOfScope, .blankLinesAtEndOfScope])
+        testFormatting(for: input, rule: .wrapArguments, options: options, exclude: [.blankLinesAtStartOfScope, .blankLinesAtEndOfScope])
     }
 
     // MARK: closingParenPosition = true
@@ -1263,8 +1259,7 @@ final class WrapArgumentsTests: XCTestCase {
             quux: Bool)
         """
         let options = FormatOptions(wrapArguments: .afterFirst, maxWidth: 20)
-        testFormatting(for: input, output, rule: .wrapArguments, options: options,
-                       exclude: [.unusedArguments, .wrap])
+        testFormatting(for: input, output, rule: .wrapArguments, options: options)
     }
 
     // MARK: beforeFirst
@@ -2810,8 +2805,7 @@ final class WrapArgumentsTests: XCTestCase {
 
         let options = FormatOptions(closingParenPosition: .sameLine, wrapEffects: .never)
         testFormatting(
-            for: input, output, rule: .wrapArguments, options: options,
-            exclude: [.indent]
+            for: input, output, rule: .wrapArguments, options: options
         )
     }
 
@@ -3090,8 +3084,7 @@ final class WrapArgumentsTests: XCTestCase {
         """
         testFormatting(
             for: input, rules: [.wrapArguments, .indent],
-            options: FormatOptions(closingParenPosition: .sameLine, wrapConditions: .beforeFirst),
-            exclude: [.propertyTypes, .preferContains]
+            options: FormatOptions(closingParenPosition: .sameLine, wrapConditions: .beforeFirst), exclude: [.preferContains]
         )
     }
 
@@ -4372,18 +4365,193 @@ final class WrapArgumentsTests: XCTestCase {
                        exclude: [.propertyTypes])
     }
 
-    func testWrapArgumentsBeforeFirstUnwrapsArgumentLabelEvenIfLineTooLong() {
+    func testWrapArgumentsBeforeFirstPreservesUnwrappableLongArgument() {
         let input = """
         foo(bar:
             baaz, quux: 1)
         """
         let output = """
         foo(
-            bar: baaz,
+            bar:
+            baaz,
             quux: 1
         )
         """
         let options = FormatOptions(wrapArguments: .beforeFirst, closingParenPosition: .balanced, maxWidth: 12)
+        testFormatting(for: input, [output], rules: [.wrapArguments, .indent], options: options)
+    }
+
+    func testPreserveWrappedLongStringArgument() {
+        let input = """
+        func makeTools() {
+          register(
+            name: "file_read",
+            description:
+              "Read a UTF-8 text file from the workspace. The path is relative to the workspace root.",
+            schema: schema
+          )
+        }
+        """
+        let options = FormatOptions(indent: "  ", maxWidth: 100)
+        let allRulesOutput = """
+        func makeTools() {
+          register(
+            name: "file_read",
+            description:
+            "Read a UTF-8 text file from the workspace. The path is relative to the workspace root.",
+            schema: schema
+          )
+        }
+        """
+        testFormatting(for: input, [input, allRulesOutput], rules: [.wrapArguments], options: options)
+    }
+
+    func testUnwrapStringArgumentWhenItFits() {
+        let input = """
+        register(
+            description:
+                "Short description"
+        )
+        """
+        let output = """
+        register(
+            description: "Short description"
+        )
+        """
+        let options = FormatOptions(maxWidth: 100)
+        testFormatting(for: input, output, rule: .wrapArguments, options: options)
+    }
+
+    func testUnwrapFittingArgumentBeforeAnotherArgument() {
+        let input = """
+        register(
+            name:
+                "short", description: "another argument"
+        )
+        """
+        let output = """
+        register(
+            name: "short",
+            description: "another argument"
+        )
+        """
+        let options = FormatOptions(wrapArguments: .beforeFirst, maxWidth: 18, allowPartialWrapping: false)
+        testFormatting(for: input, [output], rules: [.wrapArguments, .indent], options: options)
+    }
+
+    func testUnwrapLongStringWithoutMaxWidth() {
+        let input = """
+        register(
+            description:
+                "A longer description that does not need to be wrapped."
+        )
+        """
+        let output = """
+        register(
+            description: "A longer description that does not need to be wrapped."
+        )
+        """
+        testFormatting(for: input, output, rule: .wrapArguments)
+    }
+
+    func testUnwrapLongArgumentWithOperator() {
+        let input = """
+        register(
+            description:
+                firstDescription + secondDescription
+        )
+        """
+        let output = """
+        register(
+            description: firstDescription + secondDescription
+        )
+        """
+        let options = FormatOptions(maxWidth: 40)
+        testFormatting(for: input, [output, """
+        register(
+            description: firstDescription +
+                secondDescription
+        )
+        """], rules: [.wrapArguments], options: options)
+    }
+
+    func testPreserveLongArgumentWithDisabledOperatorWrap() {
+        let input = """
+        register(
+            description:
+            firstDescription + secondDescription
+        )
+        """
+        let options = FormatOptions(maxWidth: 40, noWrapOperators: ["+"])
+        testFormatting(for: input, rule: .wrapArguments, options: options)
+    }
+
+    func testUnwrapLongArgumentWithOperatorBeforeNextArgument() {
+        let input = """
+        register(
+            description:
+                firstDescription + secondDescription, schema: schema
+        )
+        """
+        let output = """
+        register(
+            description: firstDescription + secondDescription,
+            schema: schema
+        )
+        """
+        let allRulesOutput = """
+        register(
+            description: firstDescription +
+                secondDescription,
+            schema: schema
+        )
+        """
+        let options = FormatOptions(wrapArguments: .beforeFirst, maxWidth: 40, allowPartialWrapping: false)
+        testFormatting(for: input, [output, allRulesOutput], rules: [.wrapArguments], options: options)
+    }
+
+    func testUnwrapLongArgumentWithNestedCommaAndOperator() {
+        let input = """
+        register(
+            description:
+                (firstDescription, secondDescription).description + suffix
+        )
+        """
+        let output = """
+        register(
+            description: (
+                firstDescription,
+                secondDescription
+            ).description + suffix
+        )
+        """
+        let allRulesOutput = """
+        register(
+            description: (firstDescription,
+                          secondDescription)
+                .description + suffix
+        )
+        """
+        let options = FormatOptions(maxWidth: 40)
+        testFormatting(for: input, [output, allRulesOutput], rules: [.wrapArguments], options: options)
+    }
+
+    func testUnwrapLongArgumentWithWrappableScopeAfterEmptyCall() {
+        let input = """
+        register(
+            description:
+                make()[firstLongIndex, secondLongIndex]
+        )
+        """
+        let output = """
+        register(
+            description: make()[
+                firstLongIndex,
+                secondLongIndex
+            ]
+        )
+        """
+        let options = FormatOptions(wrapCollections: .beforeFirst, maxWidth: 40)
         testFormatting(for: input, [output], rules: [.wrapArguments, .indent], options: options)
     }
 

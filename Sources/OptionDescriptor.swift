@@ -222,6 +222,26 @@ extension OptionDescriptor {
         )
     }
 
+    /// Define a visibility threshold, with hidden aliases for file scope.
+    convenience init(
+        argumentName: String,
+        displayName: String,
+        help: String,
+        keyPath: WritableKeyPath<FormatOptions, VisibilityThreshold>
+    ) {
+        self.init(
+            argumentName: argumentName,
+            displayName: displayName,
+            help: help,
+            keyPath: keyPath,
+            type: .enum(VisibilityThreshold.allCases.map(\.rawValue)),
+            altOptions: [
+                "private": .file,
+                "fileprivate": .file,
+            ]
+        )
+    }
+
     /// Define a list-type option with automatic mapping between keys and values
     convenience init<T: Equatable>(
         argumentName: String,
@@ -474,6 +494,7 @@ extension OptionDescriptor {
         help: String,
         deprecationMessage: String? = nil,
         keyPath: WritableKeyPath<FormatOptions, Set<String>>,
+        mergeWithDefaults: Bool = false,
         validate: @escaping (String) throws -> Void = { _ in }
     ) {
         self.init(
@@ -486,7 +507,7 @@ extension OptionDescriptor {
             fromArgument: {
                 let values = parseCommaDelimitedList($0)
                 try values.forEach(validate)
-                return Set(values)
+                return Set(values).union(mergeWithDefaults ? FormatOptions.default[keyPath: keyPath] : [])
             },
             toArgument: { $0.sorted().joined(separator: ",") }
         )
@@ -859,26 +880,37 @@ struct _Descriptors {
         help: "Explicit self:",
         keyPath: \.explicitSelf
     )
+    let explicitSelfCapture = OptionDescriptor(
+        argumentName: "explicit-self-capture",
+        displayName: "Explicit Self Capture",
+        help: "Add `[self]` for any explicit reference or only for multiple references:",
+        keyPath: \.explicitSelfCapture
+    )
     let selfRequired = OptionDescriptor(
         argumentName: "self-required",
         displayName: "Self Required",
-        help: "Comma-delimited list of functions / types with @autoclosure arguments",
+        help: "Comma-delimited list of functions / types with @autoclosure arguments or where self is required in the type body. Supports * wildcards",
         keyPath: \FormatOptions.selfRequired,
-        type: .set,
-        fromArgument: { FormatOptions.default.selfRequired.union(parseCommaDelimitedList($0)) },
-        toArgument: { $0.sorted().joined(separator: ",") }
+        mergeWithDefaults: true
     )
     let throwCapturing = OptionDescriptor(
         argumentName: "throw-capturing",
         displayName: "Throw Capturing",
-        help: "List of functions with throwing @autoclosure arguments",
-        keyPath: \FormatOptions.throwCapturing
+        help: "List of functions with throwing @autoclosure arguments (detected automatically when declared in the same file, or in other project files when project indexing is available)",
+        keyPath: \FormatOptions.throwCapturing,
+        mergeWithDefaults: true
     )
     let asyncCapturing = OptionDescriptor(
         argumentName: "async-capturing",
         displayName: "Async Capturing",
-        help: "List of functions with async @autoclosure arguments",
+        help: "List of functions with async @autoclosure arguments (detected automatically when declared in the same file, or in other project files when project indexing is available)",
         keyPath: \FormatOptions.asyncCapturing
+    )
+    let preserveSwiftUIPropertyWrapperAccessControl = OptionDescriptor(
+        argumentName: "preserve-swiftui-property-wrapper-access-control",
+        displayName: "Preserve SwiftUI Property Wrapper Access Control",
+        help: "Comma-delimited list of SwiftUI property wrappers whose access control should be preserved, because the value is provided by the parent view",
+        keyPath: \FormatOptions.preserveSwiftUIPropertyWrapperAccessControl
     )
     let importGrouping = OptionDescriptor(
         argumentName: "import-grouping",
@@ -905,13 +937,15 @@ struct _Descriptors {
         argumentName: "trailing-closures",
         displayName: "Trailing Closure Functions",
         help: "Comma-delimited list of functions that use trailing closures",
-        keyPath: \FormatOptions.trailingClosures
+        keyPath: \FormatOptions.trailingClosures,
+        mergeWithDefaults: true
     )
     let neverTrailing = OptionDescriptor(
         argumentName: "never-trailing",
         displayName: "Never Trailing Functions",
         help: "List of functions that should never use trailing closures",
-        keyPath: \FormatOptions.neverTrailing
+        keyPath: \FormatOptions.neverTrailing,
+        mergeWithDefaults: true
     )
     let wrapClosureBodies = OptionDescriptor(
         argumentName: "wrap-closure-bodies",
@@ -1289,6 +1323,24 @@ struct _Descriptors {
         help: "Access control keyword placement:",
         keyPath: \.extensionACLPlacement
     )
+    let initTypes = OptionDescriptor(
+        argumentName: "init-types",
+        displayName: "Initializer Types",
+        help: "Explicit constructor type names:",
+        keyPath: \.initTypes
+    )
+    let initTypeMinLength = OptionDescriptor(
+        argumentName: "init-type-min-length",
+        displayName: "Initializer Type Minimum Length",
+        help: "Minimum type name length for shortening to .init (default is 5)",
+        keyPath: \.initTypeMinLength
+    )
+    let propertyTypesMode = OptionDescriptor(
+        argumentName: "property-types-mode",
+        displayName: "Property Type Conversion",
+        help: "Move type annotations always or only remove redundant annotations:",
+        keyPath: \.propertyTypesMode
+    )
     let propertyTypes = OptionDescriptor(
         argumentName: "property-types",
         displayName: "Property Types",
@@ -1325,27 +1377,25 @@ struct _Descriptors {
         argumentName: "acronym-visibility",
         displayName: "Acronym Visibility",
         help: "Capitalize acronyms at or below this visibility threshold:",
-        keyPath: \.acronymVisibility,
-        options: [
-            "public": .public,
-            "package": .package,
-            "internal": .internal,
-            "fileprivate": .fileprivate,
-            "private": .private,
-        ]
+        keyPath: \.acronymVisibility
     )
     let typoVisibility = OptionDescriptor(
         argumentName: "typo-visibility",
         displayName: "Typo Visibility",
         help: "Correct typos at or below this visibility threshold:",
-        keyPath: \.typoVisibility,
-        options: [
-            "public": .public,
-            "package": .package,
-            "internal": .internal,
-            "fileprivate": .fileprivate,
-            "private": .private,
-        ]
+        keyPath: \.typoVisibility
+    )
+    let overloadVisibility = OptionDescriptor(
+        argumentName: "overload-visibility",
+        displayName: "Overload Visibility",
+        help: "Remove redundant overloads at or below this visibility threshold:",
+        keyPath: \.overloadVisibility
+    )
+    let unusedVisibility = OptionDescriptor(
+        argumentName: "unused-visibility",
+        displayName: "Unused Visibility",
+        help: "Remove unused declarations at or below this visibility threshold:",
+        keyPath: \.unusedVisibility
     )
     let typos = OptionDescriptor(
         argumentName: "typos",
@@ -1501,6 +1551,18 @@ struct _Descriptors {
             }
         }
     )
+    let reflowComments = OptionDescriptor(
+        argumentName: "reflow-comments",
+        displayName: "Reflow Comments",
+        help: "Comment kinds to reflow (default: `line,block,doc`)",
+        keyPath: \.reflowComments,
+        validate: { type in
+            let types = ["line", "block", "doc"]
+            guard types.contains(type) else {
+                throw FormatError.invalidOption(type, for: "reflow-comments", with: types)
+            }
+        }
+    )
     let conditionalAssignmentOnlyAfterNewProperties = OptionDescriptor(
         argumentName: "conditional-assignment",
         displayName: "Apply conditionalAssignment rule",
@@ -1508,6 +1570,12 @@ struct _Descriptors {
         keyPath: \.conditionalAssignmentOnlyAfterNewProperties,
         trueValues: ["after-property"],
         falseValues: ["always"]
+    )
+    let exhaustiveOnly = OptionDescriptor(
+        argumentName: "exhaustive-only",
+        displayName: "Exhaustive Only",
+        help: "Convert only exhaustive if case statements:",
+        keyPath: \.exhaustiveOnly
     )
     let initCoderNil = OptionDescriptor(
         argumentName: "init-coder-nil",
@@ -1545,13 +1613,15 @@ struct _Descriptors {
         argumentName: "preserved-property-types",
         displayName: "Preserved Property Types",
         help: "Comma-delimited list of symbols to be ignored and preserved as-is by the propertyTypes rule",
-        keyPath: \.preservedPropertyTypes
+        keyPath: \.preservedPropertyTypes,
+        mergeWithDefaults: true
     )
     let additionalXCTestSymbols = OptionDescriptor(
         argumentName: "xctest-symbols",
         displayName: "Additional XCTest symbols",
         help: "Comma-delimited list of symbols that depend on XCTest",
-        keyPath: \.additionalXCTestSymbols
+        keyPath: \.additionalXCTestSymbols,
+        mergeWithDefaults: true
     )
     let defaultTestSuiteAttributes = OptionDescriptor(
         argumentName: "default-test-suite-attributes",
@@ -1668,6 +1738,13 @@ struct _Descriptors {
         help: "Boolean guards: \"preserve-xctest\" (default), \"preserve\" or \"convert\"",
         keyPath: \.booleanGuardsInTests
     )
+    let literalForceUnwraps = OptionDescriptor(
+        argumentName: "literal-force-unwraps",
+        displayName: "Literal Force Unwraps",
+        help: "Comma-delimited list of functions or types that may be force unwrapped when called with only literal arguments. Defaults to \"URL,UnicodeScalar,Unicode.Scalar\"",
+        keyPath: \.literalForceUnwraps,
+        mergeWithDefaults: true
+    )
 
     let redundantOptionalBinding = OptionDescriptor(
         argumentName: "redundant-optional-binding",
@@ -1694,6 +1771,12 @@ struct _Descriptors {
         keyPath: \.preferContentBuilder,
         trueValues: ["true", "enabled"],
         falseValues: ["false", "disabled"]
+    )
+    let alignAssignments = OptionDescriptor(
+        argumentName: "align-assignments",
+        displayName: "Align Assignments",
+        help: "Assignments to align with each other:",
+        keyPath: \.alignAssignments
     )
 
     // MARK: - Internal
@@ -1919,7 +2002,8 @@ struct _Descriptors {
         argumentName: "preserved-symbols",
         displayName: "Preserved Symbols",
         help: "deprecated",
-        keyPath: \.preservedPropertyTypes
+        keyPath: \.preservedPropertyTypes,
+        mergeWithDefaults: true
     ).renamed(to: "preserved-property-types")
 
     let swiftUIPropsSortMode = OptionDescriptor(
