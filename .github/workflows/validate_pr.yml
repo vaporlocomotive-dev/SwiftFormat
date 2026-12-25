@@ -4,6 +4,9 @@ on:
   pull_request:
     types: [opened, edited, synchronize, reopened]
 
+permissions:
+  contents: read
+
 jobs:
   check-pr-base:
     name: "Pull request base is 'develop'"
@@ -11,8 +14,10 @@ jobs:
     steps:
       - name: Fail if PR base is not 'develop'
         if: github.event.pull_request.base.ref != 'develop'
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
-          echo "❌ Pull request must target the 'develop' branch. Current base: '${{ github.event.pull_request.base.ref }}'"
+          echo "❌ Pull request must target the 'develop' branch. Current base: '$BASE_REF'"
           exit 1
 
   check-for-changes:
@@ -27,6 +32,8 @@ jobs:
     runs-on: macos-15
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Lint
         run: ./format.sh --lint
