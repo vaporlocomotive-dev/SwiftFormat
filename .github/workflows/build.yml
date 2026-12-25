@@ -74,8 +74,8 @@ jobs:
         if: matrix.coverage
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
-          # the token is optional for a public repo, but including it anyway
-          token: a47579fa-9a2a-4c48-b557-aa725c6b5f92
+          # Optional for public repos; configure CODECOV_TOKEN secret to authenticate uploads.
+          token: ${{ secrets.CODECOV_TOKEN }}
           env_vars: MD_APPLE_SDK_ROOT,RUNNER_OS,RUNNER_ARCH
 
   linux:

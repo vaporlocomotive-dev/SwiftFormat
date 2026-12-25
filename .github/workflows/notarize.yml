@@ -115,7 +115,7 @@ jobs:
           echo "Gatekeeper assessment passed"
       
       - name: Notarize App
-        uses: lando/notarize-action@b5c3ef16cf2fbcf2af26dc58c90255ec242abeed # v2.0.2 (note: still node16, latest upstream release)
+        uses: lando/notarize-action@44442bcd66b844d6936e5a213a18a15975aba254 # main (2026-12-03, node20)
         with:
           product-path: ${{ steps.export-app.outputs.app-path }}
           appstore-connect-username: ${{ secrets.NOTARIZATION_USERNAME }}
